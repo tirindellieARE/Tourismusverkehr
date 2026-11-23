@@ -134,7 +134,7 @@ long = long |>
     Land == "Oesterreich" ~ 3,
     TRUE ~ 99999999
   )) %>%
-  dplyr::group_by(ID, Name, Gemeinde, nationality, E, N) %>% 
+  dplyr::group_by(ID, Name, Gemeinde, E, N) %>% 
   dplyr::summarise(Ankuenfte = sum(Ankuenfte), Logiernaechte = sum(Logiernaechte))
 
 commune = sf::read_sf("data/input/gpkg/communes.gpkg") |>
@@ -149,14 +149,14 @@ long_sf <- long_sf |>
   st_join(commune, join = st_within, left = TRUE)
 
 long_prob = long_sf %>% st_drop_geometry() %>%
-  dplyr::group_by(GDENAME, nationality) %>% 
+  dplyr::group_by(GDENAME) %>% 
   dplyr::mutate(n_land_commune = sum(Ankuenfte)) %>% 
   dplyr::ungroup() %>%
   dplyr::mutate(prop_land_hotel = Ankuenfte/n_land_commune)
 
 long_max = long_sf %>%
   st_drop_geometry() %>%
-  dplyr::slice_max(Ankuenfte, n = 1, by = c(GDENAME, nationality), with_ties = FALSE)
+  dplyr::slice_max(Ankuenfte, n = 1, by = c(GDENAME), with_ties = FALSE)
 
 fwrite(long, "data/output/csv/hesta_pasta_clean.csv")
 fwrite(long_max, "data/output/csv/hesta_pasta_long_max.csv")
