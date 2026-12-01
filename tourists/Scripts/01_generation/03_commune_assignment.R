@@ -1,5 +1,5 @@
 # ============================================================
-# 02_commune_assignment.R
+# 03_commune_assignment.R
 # Assigns every trip (point-in-polygon only, no nearest-polygon fallback)
 #   - DESTINATION -> Swiss zone/commune     (zones_communes.gpkg)
 #   - ORIGIN      -> foreign municipality   (Eurostat GISCO LAU, IT/FR/AT/DE)
@@ -9,15 +9,18 @@
 #   - drops trips whose origin is not inside a foreign commune
 # A final check stops the script if any remaining origin/destination is unassigned.
 #
-# Input  : <csv_out>/agqpv_clean.csv                (from 01_agqpv_clean.R)
+# Input  : <csv_out>/agqpv_clean_destinations.csv    (from 02_destination_assignment.R: agqpv_clean.csv with the
+#                                                     destination drawn to a hotel where possible)
 #          <gpkg_in>/zones_communes.gpkg
 #          <gpkg_in>/LAU_RG_01M_<year>_4326.gpkg    (downloaded if missing)
 # Output : <csv_out>/agqpv.csv
 #   new columns:
-#     destination_zone, dest_zone_topology, dest_zone_country
+#     destination_zone, dest_zone_topology, dest_zone_country   (zone of the destination point)
 #     origin_commune, origin_commune_name, origin_commune_country
+#   The destination COMMUNE (dest_commune_nr, dest_commune, dest_canton) is NOT assigned here: it comes from
+#   02_destination_assignment.R with the input file. This script finds the origin commune (and the destination zone).
 #
-# Run from the project root:  source("Scripts/01_generation/02_commune_assignment.R")
+# Run from the project root:  source("Scripts/01_generation/03_commune_assignment.R")
 # ============================================================
 
 source("Scripts/00_setup.R")
@@ -49,10 +52,10 @@ log_drop <- function(dt, drop, reason) {
 }
 
 # ------------------------------------------------------------
-# 1. Read cleaned survey
+# 1. Read cleaned survey with the new destinations
 # ------------------------------------------------------------
-agqpv <- fread(file.path(CSV_DIR, gen$out$agqpv_clean))
-log_msg(sprintf("Read %d trips from %s", nrow(agqpv), gen$out$agqpv_clean))
+agqpv <- fread(file.path(CSV_DIR, gen$out$agqpv_clean_destinations))
+log_msg(sprintf("Read %d trips from %s", nrow(agqpv), gen$out$agqpv_clean_destinations))
 
 # ------------------------------------------------------------
 # 2. Swiss zones: DESTINATION -> zone/commune, RESIDENCE -> country
@@ -65,18 +68,19 @@ zones_sf <- zones_sf[!is.na(zones_sf$MAKROBEZ_STAAT), ]
 if (nrow(zones_sf) < n_before) {
   log_msg(sprintf("Dropped %d zone(s) with missing MAKROBEZ_STAAT", n_before - nrow(zones_sf)))
 }
-zone_attr <- unique(as.data.table(st_drop_geometry(zones_sf)[, c("NO", "GDEHISTID", "STALAN2020", "MAKROBEZ_STAAT")]),
+zone_attr <- unique(as.data.table(st_drop_geometry(zones_sf)[, c("NO", "GDENAME", "STALAN2020", "MAKROBEZ_STAAT")]),
                     by = "NO")
 zone_attr[, NO := as.character(NO)]   # assign_points() returns ids as character
 
-# Destination
+# Destination: only the model ZONE is assigned here (needed by the travel-time scripts). The destination COMMUNE
+# (dest_commune_nr, dest_commune, dest_canton) is already in the input file, assigned by 02_destination_assignment.R.
 agqpv[, destination_zone := assign_points(dest_long, dest_lat, zones_sf, "NO")]
 agqpv[zone_attr, on = c(destination_zone = "NO"),
-      `:=`(dest_zone_topology = i.STALAN2020, dest_zone_country = i.MAKROBEZ_STAAT, GDEHISTID = i.GDEHISTID)]
+      `:=`(dest_zone_topology = i.STALAN2020, dest_zone_country = i.MAKROBEZ_STAAT)]
 
 
 # The survey has a few records with placeholder destination coordinates (e.g.
-# Basel-Weil, Milan, Besancon; dest_commune is 0/NA) although ZIELORTLAND == 1.
+# Basel-Weil, Milan, Besancon; dest_commune is NA) although ZIELORTLAND == 1.
 bad_dest <- is.na(agqpv$destination_zone) | agqpv$dest_zone_country != "CH"
 log_drop(agqpv, bad_dest, "destination not inside a Swiss zone")
 print(agqpv[bad_dest, .N, by = grenz][order(-N)])

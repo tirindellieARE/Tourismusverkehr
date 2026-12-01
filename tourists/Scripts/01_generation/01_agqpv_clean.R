@@ -22,11 +22,11 @@ agqpv <- raw[STARTORTLANDISO != gen$filter$exclude_start_country &
 # --- Select and rename columns -------------------------------------------------
 old_names <- c("BEFRAGUNGSORTID", "BEFRAGUNGSORT", "WOHNORTLAND", "WOHNORTORTLATITUDE", "WOHNORTORTLONGITUDE",
                "STARTORTLAND", "STARTORTORTLATITUDE", "STARTORTORTLONGITUDE",
-               "ZIELORTORTLATITUDE", "ZIELORTORTLONGITUDE", "ZIELORTORT",
+               "ZIELORTORTLATITUDE", "ZIELORTORTLONGITUDE", "ZIELORTORT", "ZIELORTGEONAMESID",
                "ANZAHLUEBERNACHTUNGEN", "VERKEHRSTRAEGER", "GEWICHT")
 new_names <- c("grenz_id", "grenz", "nationality", "residence_lat", "residence_long",
                "origin_country", "origin_lat", "origin_long",
-               "dest_lat", "dest_long", "dest_commune", "n_nights", "border_mode", "weight")
+               "dest_lat", "dest_long", "dest_place", "dest_geonameid", "n_nights", "border_mode", "weight")
 agqpv <- agqpv[, ..old_names]
 setnames(agqpv, old_names, new_names)
 

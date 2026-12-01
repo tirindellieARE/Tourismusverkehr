@@ -28,7 +28,24 @@ generation:
     dest_country_code:     1      # ZIELORTLAND == this (destination in Switzerland)
     trip_purpose:          5      # FAHRTZWECK == this (leisure)
 
-  # --- 02_commune_assignment.R ---
+  # --- 02_destination_assignment.R ---
+  geonames:
+    dump:    "geonames_CH_20130506/CH.txt"   # in paths$csv_in; snapshot the survey was geocoded with
+    country: "CH"     # keep only destinations whose GeoNames record has this country code
+    match_m: 100      # survey coordinate within this distance of the GeoNames coordinate = match
+    near_m:  1000     # beyond match_m up to this = near; further = differs
+    communes_gpkg: "communes.gpkg"   # commune polygons (one per commune), in paths$gpkg_in
+    snap_to_commune_m: 150   # point outside every commune polygon (lake shore) -> nearest commune if within this distance
+    hotels:                                   # canton/district/commune records are spread over hotels (01b)
+      file:            "hesta_pasta_clean.csv"             # in paths$csv_out; ID, Name, Gemeinde, E, N (LV95), Ankuenfte, Logiernaechte
+      nights_col:      "Logiernaechte"                      # weight used to share trips between hotels
+      arrivals_col:    "Ankuenfte"
+      districts_gpkg:  "districts_swissboundaries3d.gpkg"   # in paths$gpkg_in (swissBOUNDARIES3D 2026-01, layer tlm_bezirksgebiet)
+      districts_layer: "districts"
+      small_share:     0.01     # communes below this share of the unit's arrivals are pooled onto the biggest hotel of the biggest of them
+      seed:            2015     # random seed of the hotel draw (reproducible)
+
+  # --- 03_commune_assignment.R ---
   zones_gpkg: "zones_communes.gpkg"   # Swiss zones/communes, in paths$gpkg_in
   lau:                                # foreign municipalities (Eurostat GISCO LAU)
     year: 2024
@@ -39,14 +56,17 @@ generation:
   # --- Output file names (in paths$csv_out) ---
   out:
     agqpv_clean: "agqpv_clean.csv"   # output of 01
-    agqpv:       "agqpv.csv"         # output of 02; input to 02_travel_time
+    geonames_places: "agqpv_geonames_places.csv"   # output of 02_destination_assignment
+    geonames_hotel_alloc: "agqpv_geonames_hotel_alloc.csv"   # output of 02_destination_assignment: place x hotel shares
+    agqpv_clean_destinations: "agqpv_clean_destinations.csv"   # output of 02_destination_assignment: agqpv_clean with destinations drawn to hotels
+    agqpv:       "agqpv.csv"         # output of 03_commune_assignment; input to 02_travel_time
 
 # ============================================================
 # 02_travel_time
 # ============================================================
 
 # --- Input data ---
-input_csv: "data/output/csv/agqpv.csv"    # output of 01_generation/02_commune_assignment.R (UTF-8)
+input_csv: "data/output/csv/agqpv.csv"    # output of 01_generation/03_commune_assignment.R (UTF-8)
 input_encoding: "UTF-8"
 
 # --- Column names in the input CSV (edit if your headers differ) ---
