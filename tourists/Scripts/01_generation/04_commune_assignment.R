@@ -1,16 +1,16 @@
 # ============================================================
-# 03_commune_assignment.R
-# Assigns every trip (point-in-polygon only, no nearest-polygon fallback)
+# 04_commune_assignment.R
+# Assigns every trip (point-in-polygon; ORIGIN falls back to the nearest foreign commune within
+# lau$snap_to_commune_m unless the origin lies inside Switzerland; DESTINATION zone has no fallback)
 #   - DESTINATION -> Swiss zone/commune     (zones_communes.gpkg)
 #   - ORIGIN      -> foreign municipality   (Eurostat GISCO LAU, IT/FR/AT/DE)
 # and filters:
 #   - drops trips whose destination is not inside a Swiss zone
-#   - drops Swiss residents (survey variable `nationality` == 1, i.e. WOHNORTLAND = CH)
 #   - drops trips whose origin is not inside a foreign commune
 # A final check stops the script if any remaining origin/destination is unassigned.
 #
-# Input  : <csv_out>/agqpv_clean_destinations.csv    (from 02_destination_assignment.R: agqpv_clean.csv with the
-#                                                     destination drawn to a hotel where possible)
+# Input  : <csv_out>/agqpv_clean_origins.csv         (from 03_origin_assignment.R: the trips with the destination
+#                                                     drawn to a hotel where possible and the origin checked)
 #          <gpkg_in>/zones_communes.gpkg
 #          <gpkg_in>/LAU_RG_01M_<year>_4326.gpkg    (downloaded if missing)
 # Output : <csv_out>/agqpv.csv
@@ -20,30 +20,11 @@
 #   The destination COMMUNE (dest_commune_nr, dest_commune, dest_canton) is NOT assigned here: it comes from
 #   02_destination_assignment.R with the input file. This script finds the origin commune (and the destination zone).
 #
-# Run from the project root:  source("Scripts/01_generation/03_commune_assignment.R")
+# Run from the project root:  source("Scripts/01_generation/04_commune_assignment.R")
 # ============================================================
 
 source("Scripts/00_setup.R")
 gen <- cfg$generation
-
-# ------------------------------------------------------------
-# Helper: id of the polygon (column `id_col` of `polys`) containing each point
-# (WGS84 lon/lat). NA if the point is outside every polygon or has no coordinates.
-# ------------------------------------------------------------
-assign_points <- function(lon, lat, polys, id_col) {
-  id     <- rep(NA_character_, length(lon))
-  has_xy <- !is.na(lon) & !is.na(lat)
-  if (!any(has_xy)) return(id)
-
-  pts <- st_as_sf(data.frame(lon = lon[has_xy], lat = lat[has_xy], .row = which(has_xy)),
-                  coords = c("lon", "lat"), crs = 4326)
-  pts <- st_transform(pts, st_crs(polys))
-
-  joined <- st_join(pts, polys[, id_col], left = TRUE)
-  joined <- joined[!duplicated(joined$.row), ]   # a point on a border can match twice
-  id[joined$.row] <- as.character(joined[[id_col]])
-  id
-}
 
 # Log how many rows a filter removes (count and share of survey weight)
 log_drop <- function(dt, drop, reason) {
@@ -52,10 +33,10 @@ log_drop <- function(dt, drop, reason) {
 }
 
 # ------------------------------------------------------------
-# 1. Read cleaned survey with the new destinations
+# 1. Read cleaned survey with the new destinations and origins
 # ------------------------------------------------------------
-agqpv <- fread(file.path(CSV_DIR, gen$out$agqpv_clean_destinations))
-log_msg(sprintf("Read %d trips from %s", nrow(agqpv), gen$out$agqpv_clean_destinations))
+agqpv <- fread(file.path(CSV_DIR, gen$out$agqpv_clean_origins), encoding = "UTF-8")
+log_msg(sprintf("Read %d trips from %s", nrow(agqpv), gen$out$agqpv_clean_origins))
 
 # ------------------------------------------------------------
 # 2. Swiss zones: DESTINATION -> zone/commune, RESIDENCE -> country
@@ -74,7 +55,7 @@ zone_attr[, NO := as.character(NO)]   # assign_points() returns ids as character
 
 # Destination: only the model ZONE is assigned here (needed by the travel-time scripts). The destination COMMUNE
 # (dest_commune_nr, dest_commune, dest_canton) is already in the input file, assigned by 02_destination_assignment.R.
-agqpv[, destination_zone := assign_points(dest_long, dest_lat, zones_sf, "NO")]
+agqpv[, destination_zone := as.vector(assign_points(dest_long, dest_lat, zones_sf, "NO"))]
 agqpv[zone_attr, on = c(destination_zone = "NO"),
       `:=`(dest_zone_topology = i.STALAN2020, dest_zone_country = i.MAKROBEZ_STAAT)]
 
@@ -86,12 +67,9 @@ log_drop(agqpv, bad_dest, "destination not inside a Swiss zone")
 print(agqpv[bad_dest, .N, by = grenz][order(-N)])
 agqpv <- agqpv[!bad_dest]
 
-# Keep foreign residents only. `nationality` is the survey's WOHNORTLAND
-# (country of residence): 1 = CH, 2 = DE, 3 = AT, 4 = FR, 5 = IT, ...
+# Residence country (`residence_country` = survey WOHNORTLAND): 1 = CH, 2 = DE, 3 = AT, 4 = FR, 5 = IT, ...
 # (see Beschreibung_Finale_Auswertungsdatenbank_AGQPV2015_V2.xls, "Werte & Labels").
-swiss_res <- agqpv$nationality %in% 1
-log_drop(agqpv, swiss_res, "Swiss residents (nationality == 1)")
-agqpv <- agqpv[!swiss_res]
+# Swiss residents are already removed in 01_agqpv_clean.R; the final check below stops if any are left.
 
 # ------------------------------------------------------------
 # 3. ORIGIN -> foreign municipality (LAU)
@@ -136,7 +114,19 @@ rm(lau)
 log_msg(sprintf("Foreign communes loaded: %d (%s)", nrow(communes_ausland),
                 paste(sort(unique(communes_ausland$country)), collapse = ", ")))
 
-agqpv[, origin_commune := assign_points(origin_long, origin_lat, communes_ausland, "zone_id")]
+# Swiss + Liechtenstein territory = union of their zones: an origin inside it is never snapped to a foreign commune
+# (LI is not in the LAU layer, so its origins are dropped below; LI observations are excluded for now).
+ch_area <- st_union(st_make_valid(st_geometry(zones_sf[zones_sf$MAKROBEZ_STAAT %in% c("CH", "LI"), ])))
+origin_hit <- assign_points(agqpv$origin_long, agqpv$origin_lat, communes_ausland, "zone_id",
+                            max_dist = gen$lau$snap_to_commune_m, no_snap = ch_area)
+agqpv[, `:=`(origin_commune = as.vector(origin_hit), origin_snap_m = attr(origin_hit, "snap_m"))]
+n_snap <- sum(!is.na(agqpv$origin_snap_m))
+if (n_snap) {
+  log_msg(sprintf("Origins snapped to the nearest foreign commune (outside every polygon, <= %g m): %d trips (%.2f%% of weight); distance m: median %.0f, max %.0f",
+                  gen$lau$snap_to_commune_m, n_snap,
+                  100 * sum(agqpv$weight[!is.na(agqpv$origin_snap_m)], na.rm = TRUE) / sum(agqpv$weight, na.rm = TRUE),
+                  median(agqpv$origin_snap_m, na.rm = TRUE), max(agqpv$origin_snap_m, na.rm = TRUE)))
+}
 
 bad_origin <- is.na(agqpv$origin_commune)
 log_drop(agqpv, bad_origin, "origin not inside a foreign commune (IT/FR/AT/DE)")
@@ -158,8 +148,8 @@ problems <- c(
     sprintf("%d destination(s) not matched to a zone", sum(is.na(agqpv$destination_zone))),
   if (any(agqpv$dest_zone_country != "CH", na.rm = TRUE))
     sprintf("%d destination(s) in a zone outside Switzerland", sum(agqpv$dest_zone_country != "CH", na.rm = TRUE)),
-  if (any(agqpv$nationality %in% 1))
-    sprintf("%d trip(s) with Swiss residence", sum(agqpv$nationality %in% 1))
+  if (any(agqpv$residence_country %in% 1))
+    sprintf("%d trip(s) with Swiss residence", sum(agqpv$residence_country %in% 1))
 )
 if (length(problems)) stop("Assignment check failed:\n  - ", paste(problems, collapse = "\n  - "))
 log_msg(sprintf("Assignment check passed: %d trips, all origins in a foreign commune, all destinations in a Swiss zone, no Swiss residents.",

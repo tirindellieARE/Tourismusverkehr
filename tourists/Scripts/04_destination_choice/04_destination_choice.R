@@ -18,7 +18,7 @@
 # alt_j    = candidate destination zone, restricted to Swiss zones only
 #            (MAKROBEZ_STAAT == "CH" in zones_communes.gpkg)
 #
-# Swiss tourists (nationality == 1) excluded.
+# Swiss tourists (residence_country == 1) excluded.
 #
 # run_destination_model(n_agents, n_alts)  -- one estimation run, your choice
 #   of sample size and choice-set size.
@@ -38,9 +38,9 @@ suppressPackageStartupMessages({
 # 1. LOAD DATA (shared across all runs)
 # =============================================================================
 
-agents   <- fread("data/output/agqpv.csv")
+agents   <- fread("data/output/csv/agqpv.csv")
 agents[, agent_id := .I]
-zones_sf <- st_read("data/input/zones_communes.gpkg", quiet = TRUE)
+zones_sf <- st_read("data/input/gpkg/zones_communes.gpkg", quiet = TRUE)
 
 # Candidate destination alternatives are Swiss zones only -- zones_communes.gpkg
 # now also includes Ausland/LI zones (MAKROBEZ_STAAT), which are never valid
@@ -63,14 +63,14 @@ if (nrow(zones_sf) < n_zones_before_topo) {
 zone_attrs <- as.data.table(st_drop_geometry(zones_sf))[, .(NO, STALAN2020)]
 all_zones  <- zone_attrs$NO
 
-agents_noswiss <- agents[nationality != 1]
+agents_noswiss <- agents[residence_country != 1]
 cat(sprintf("Agents after removing Swiss : %d  (removed %d)\n",
     nrow(agents_noswiss), nrow(agents) - nrow(agents_noswiss)))
 
 agents_noswiss[, nat_group := fcase(
-  nationality == 2, "DE",
-  nationality == 4, "FR",
-  nationality == 5, "IT",
+  residence_country == 2, "DE",
+  residence_country == 4, "FR",
+  residence_country == 5, "IT",
   default           = "other"
 )]
 NAT_LEVELS <- sort(unique(agents_noswiss$nat_group))

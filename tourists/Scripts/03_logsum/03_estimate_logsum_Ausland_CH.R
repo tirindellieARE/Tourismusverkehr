@@ -9,7 +9,7 @@
 # 100% coverage for these real OD pairs, so it's the only database needed for
 # estimation.
 #
-# Restricted to non-Swiss nationals (nationality != 1) to match the population
+# Restricted to non-Swiss nationals (residence_country != 1) to match the population
 # used by the destination choice models in 04_destination_choice.R, which are
 # scoped to foreign tourists only.
 #
@@ -48,10 +48,10 @@ tt_agqpv <- as.data.table(read_fst("data/output/tt_agqpv.fst"))
 setkey(tt_agqpv, origin_zone, dest_zone)
 cat(sprintf("Loaded data/output/tt_agqpv.fst (%d rows)\n", nrow(tt_agqpv)))
 
-agqpv_full <- fread("data/output/agqpv.csv")
+agqpv_full <- fread("data/output/csv/agqpv.csv")
 agqpv_full[, agent_id := .I]
-agqpv <- agqpv_full[nationality != 1]
-cat(sprintf("Loaded agqpv.csv: %d respondents (%d non-Swiss, %d Swiss excluded)\n",
+agqpv <- agqpv_full[residence_country != 1]
+cat(sprintf("Loaded data/output/csv/agqpv.csv: %d respondents (%d non-Swiss, %d Swiss excluded)\n",
     nrow(agqpv_full), nrow(agqpv), nrow(agqpv_full) - nrow(agqpv)))
 
 tt_ausland_ch <- as.data.table(read_fst("data/output/tt_ausland_CH.fst"))

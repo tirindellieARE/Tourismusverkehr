@@ -19,6 +19,8 @@
 #   cfg$pt$percentile) and pt_time_fastest_min (1st percentile) over the departure
 #   window. r5r searches once per ORIGIN STATION, so the cost depends on the number
 #   of distinct stations, not of pairs; origins are processed in chunks.
+# Flag: the FASTEST time (1st percentile) is computed with and without a walking cap (WALK_CAP_MIN per leg); a pair
+#   is flagged if the cap makes it slower by more than FLAG_EXTRA_MIN or removes the route.
 # Trip legs (LEGS_MODE "flagged" or "all"; "flagged" = pairs that depend on a long walk, see
 #   WALK_CAP_MIN): per pair, the fastest departure minute
 #   is found (travel_time_matrix every DETAIL_MINUTE_STEP minutes, window = 1 min),
@@ -61,6 +63,15 @@ WALK_CAP_MIN       <- 15      # flagging: the matrix is rerun with walking cappe
 FLAG_EXTRA_MIN     <- 10      # ... and a pair is flagged if it then has no route or is slower by more than this
 DETAIL_MINUTE_STEP <- 5       # minutes between the departures checked when looking for the fastest trip
 DIAGNOSE_FAILS     <- TRUE    # re-test pairs without a time with each limit relaxed (fail_reason)
+ITIN_LEAD_MIN     <- 1       # the itinerary leaves this many minutes BEFORE the matrix minute: the matrix assumes the traveller is at the stop
+                              #   at the departure minute, the itinerary first needs about a minute to reach it (without the lead it misses that train)
+MATCH_TOL_MIN      <- 5       # an itinerary "matches" the matrix if its total time is within this many minutes of the matrix time
+RESTATION          <- FALSE   # flagged pairs whose (matching) itinerary starts with a walk to ANOTHER stop: that stop becomes the departure station,
+                              #   matrix + walk-cap matrix + flag are rerun (written to pt_ch_fr_times_restation_<g>.csv; the times files are not changed)
+RESTATION_ONLY_MATCHED <- TRUE   # TRUE: only pairs whose itinerary matches the matrix are moved (their first walk is the matrix route)
+STATION_SAME_M     <- 30      # the first walk ends at the assigned station if it ends within this many metres of it (platform / coordinate noise); further away = another station
+REUSE_TIMES        <- isTRUE(getOption("route_reuse_times", FALSE))   # TRUE (options(route_reuse_times = TRUE) before source()) = skip the UNCAPPED matrix and the diagnosis: read pt_time_min / pt_time_fastest_min / fail_reason from pt_ch_fr_times_<g>.csv of a previous run; the capped matrix and the flag are always recomputed.
+                              #   (only valid for the SAME pairs: checked below). Saves the uncapped matrix (about 16 min).
 
 FR_NEAR_CH_DEPTS   <- cfg$oev_ch_fr$near_ch_depts # region -> INSEE departement codes (config.yml)
 RAIL_STOP_FEEDS <- c(ch = "data/output/gtfs/ch.freqfixed.gtfs.zip",
@@ -276,6 +287,24 @@ for (g in GROUPS_TO_RUN) {
   log_msg(sprintf("=== Group %s: %d unique pairs, %d origin stations | departures %s to %s (window %d min) ===",
                   g, nrow(p), uniqueN(p$nearest_stop_id), format(dep_g, "%H:%M"), format(dep_g + win_g * 60, "%H:%M"), win_g))
 
+  times_file <- file.path(OUT_DIR, sprintf("pt_ch_fr_times_%s.csv", g))
+  if (REUSE_TIMES) {
+    # Times, diagnosis and flag of a previous run -- only if it routed exactly these pairs.
+    prev <- fread(times_file, colClasses = list(character = c("pair_id", "group", "origin_commune", "state", "nearest_stop_id",
+                                                              "nearest_stop_name", "nearest_stop_feed", "fail_reason")))
+    chk <- merge(p[, .(pair_id, origin_lat, origin_long, dest_lat_orig, dest_long_orig, n_obs)],
+                 prev[, .(pair_id, origin_lat, origin_long, dest_lat_orig, dest_long_orig, n_obs)], by = "pair_id", suffixes = c("", "_prev"))
+    stopifnot("REUSE_TIMES: the pairs of the times file are not the current pairs -- run with REUSE_TIMES <- FALSE" =
+                nrow(chk) == nrow(p) && nrow(prev) == nrow(p) &&
+                all(abs(chk$origin_lat - chk$origin_lat_prev) < 1e-6 & abs(chk$origin_long - chk$origin_long_prev) < 1e-6 &
+                    abs(chk$dest_lat_orig - chk$dest_lat_orig_prev) < 1e-6 & abs(chk$dest_long_orig - chk$dest_long_orig_prev) < 1e-6 &
+                    chk$n_obs == chk$n_obs_prev))
+    p <- prev[, !intersect(c("pt_time_walkcap_fastest_min", "flag_long_walk", "restationed", "nearest_stop_id_orig", "nearest_stop_name_orig",
+                             "pt_time_min_orig", "pt_time_walkcap_fastest_min_orig", "flag_long_walk_orig", "restation_walk_min", "board_mode",
+                             "itin_matches_matrix", "itin_gap_min"), names(prev)), with = FALSE]
+    p[, d_key := sprintf("%.6f|%.6f", dest_lat, dest_long)]
+    log_msg(sprintf("REUSE_TIMES: read the uncapped times of %s (%d pairs, %d without time).", basename(times_file), nrow(p), sum(is.na(p$pt_time_min))))
+  } else {
   # --- Travel times ----------------------------------------------------------
   t0 <- Sys.time()
   tt <- route_pairs(p, pcts, dep = dep_g, window = win_g, label = g)
@@ -300,19 +329,20 @@ for (g in GROUPS_TO_RUN) {
     p[match(fl$pair_id, pair_id), fail_reason := reason]
     print(table(reason))
   }
+  }   # end of the uncapped matrix / diagnosis block (skipped with REUSE_TIMES)
   # --- Flag pairs that depend on a long walk ----------------------------------
-  # The matrix is rerun with walking capped at WALK_CAP_MIN. A pair with no route, or slower by
-  # more than FLAG_EXTRA_MIN, relies on a long walk (typically the first leg, to another station;
-  # the cap also applies to the final walk and transfers, so the legs show where). Legs are
-  # then needed only for these pairs.
-  p[, `:=`(pt_time_walkcap_min = NA_real_, flag_long_walk = NA)]
+  # FASTEST time (1st percentile over the departure window) with and without a walking cap of WALK_CAP_MIN
+  # minutes per walking leg. A pair is flagged if the capped run finds no route, or is slower by more than
+  # FLAG_EXTRA_MIN: its fastest journey needs a long walk (to another station, between vehicles, or to the
+  # destination -- the legs of the itinerary show where). Pairs without an uncapped time are not flagged.
+  p[, `:=`(pt_time_walkcap_fastest_min = NA_real_, flag_long_walk = NA)]
   if (LEGS_MODE != "none") {
     t0 <- Sys.time()
-    okp <- which(!is.na(p$pt_time_min))
-    p[okp, pt_time_walkcap_min := route_pairs(p[okp], cfg$pt$percentile, dep = dep_g, window = win_g,
+    okp <- which(!is.na(p$pt_time_fastest_min))
+    p[okp, pt_time_walkcap_fastest_min := route_pairs(p[okp], FASTEST_PCT, dep = dep_g, window = win_g,
                                               max_walk_time = WALK_CAP_MIN)[[1]]]
-    p[okp, flag_long_walk := is.na(pt_time_walkcap_min) | (pt_time_walkcap_min - pt_time_min) > FLAG_EXTRA_MIN]
-    log_msg(sprintf("Walk-cap check (%d min) in %.1f min: %d of %d routed pairs flagged (%.1f%%).", WALK_CAP_MIN,
+    p[okp, flag_long_walk := is.na(pt_time_walkcap_fastest_min) | (pt_time_walkcap_fastest_min - pt_time_fastest_min) > FLAG_EXTRA_MIN]
+    log_msg(sprintf("Walk-cap check (%d min, fastest time) in %.1f min: %d of %d routed pairs flagged (%.1f%%).", WALK_CAP_MIN,
                     as.numeric(Sys.time() - t0, units = "mins"), sum(p$flag_long_walk, na.rm = TRUE), length(okp),
                     100 * mean(p$flag_long_walk[okp])))
   }
@@ -327,7 +357,8 @@ for (g in GROUPS_TO_RUN) {
   ok <- if (LEGS_MODE == "flagged") p[flag_long_walk %in% TRUE] else p[!is.na(pt_time_min)]
   log_msg(sprintf("Legs for %d pairs (LEGS_MODE = %s).", nrow(ok), LEGS_MODE))
   if (!nrow(ok)) next
-  scan_rds <- file.path(OUT_DIR, sprintf("pt_ch_fr_scan_%s_%s_%dmin.rds", g, LEGS_MODE, win_g))
+  scan_key <- sprintf("%d_%d", nrow(ok), sum(as.integer(sub("P", "", ok$pair_id))))      # a scan of another set of pairs is not reused
+  scan_rds <- file.path(OUT_DIR, sprintf("pt_ch_fr_scan_%s_%s_%dmin_%s.rds", g, LEGS_MODE, win_g, scan_key))
   minutes <- seq(0, win_g - 1, by = DETAIL_MINUTE_STEP)
   scan <- if (file.exists(scan_rds)) readRDS(scan_rds) else list()
   log_msg(sprintf("Minute scan: %d departure minutes (step %d), %d already done.", length(minutes), DETAIL_MINUTE_STEP, length(scan)))
@@ -384,13 +415,14 @@ for (g in GROUPS_TO_RUN) {
   # --- Legs, in batches, resumable -------------------------------------------
   LEGS_CSV <- file.path(OUT_DIR, sprintf("pt_ch_fr_legs_%s.csv", g))
   done <- if (file.exists(LEGS_CSV)) unique(fread(LEGS_CSV, select = "pair_id", colClasses = "character")$pair_id) else character()
+  stopifnot("The legs file holds pairs that are not flagged now -- delete pt_ch_fr_legs_<g>.csv and pt_ch_fr_trips_<g>.csv" = all(done %in% trips$pair_id))
   todo <- trips[!pair_id %in% done]
   log_msg(sprintf("Legs: %d pairs already in %s, %d to do.", length(done), basename(LEGS_CSV), nrow(todo)))
   no_it <- character()
   for (b in split(seq_len(nrow(todo)), ceiling(seq_len(nrow(todo)) / LEGS_BATCH))) {
     legs_list <- list()
     for (i in b) {
-      id <- todo$pair_id[i]; dep_i <- chosen$dep_dt[match(id, chosen$pair_id)]
+      id <- todo$pair_id[i]; dep_i <- chosen$dep_dt[match(id, chosen$pair_id)] - ITIN_LEAD_MIN * 60
       it <- tryCatch(suppressWarnings(suppressMessages(r5r::detailed_itineraries(
         r5r_core,
         origins = data.frame(id = id, lat = todo$origin_lat[i], lon = todo$origin_lon[i]),
@@ -443,10 +475,79 @@ for (g in GROUPS_TO_RUN) {
                      n_rides = .N, first_vehicle_at = leg_start[1], initial_wait_min = round(fifelse(is.na(wait[1]), 0, wait[1]), 1)), by = pair_id]
   tot <- legs[, .(legs_total_min = max(total_duration, na.rm = TRUE)), by = pair_id]
   trips <- merge(merge(trips, lab, by = "pair_id", all.x = TRUE), tot, by = "pair_id", all.x = TRUE)
-  trips[, gap_legs_vs_matrix_min := round(legs_total_min - trip_time_min, 1)]   # |gap| > 10: matrix and itinerary differ
+  legs[, last_seg := max(segment), by = pair_id]
+  wk <- legs[mode == "WALK", .(longest_walk_min = max(segment_duration),
+                               longest_walk_where = { i <- which.max(segment_duration); fifelse(segment[i] == 1, "access (first leg)", fifelse(segment[i] == last_seg[i], "egress (last leg)", "transfer")) },
+                               walks_over_cap = sum(segment_duration > WALK_CAP_MIN)), by = pair_id]
+  trips <- merge(trips, wk, by = "pair_id", all.x = TRUE)
+  trips[, gap_legs_vs_matrix_min := round(legs_total_min - trip_time_min, 1)]   # itinerary total - matrix time at the matrix minute
+  trips[, itin_matches_matrix := !is.na(gap_legs_vs_matrix_min) & abs(gap_legs_vs_matrix_min) <= MATCH_TOL_MIN]
+  trips[, itin_depart_at := format(as.POSIXct(depart_at, format = "%Y-%m-%d %H:%M", tz = "Europe/Zurich") - ITIN_LEAD_MIN * 60, "%Y-%m-%d %H:%M")]
   fwrite(trips, file.path(OUT_DIR, sprintf("pt_ch_fr_trips_%s.csv", g)))
-  log_msg(sprintf("Wrote pt_ch_fr_trips_%s.csv (%d trips; %d with |legs - matrix| > 10 min)", g, nrow(trips),
-                  sum(abs(trips$gap_legs_vs_matrix_min) > 10, na.rm = TRUE)))
+  log_msg(sprintf("Wrote pt_ch_fr_trips_%s.csv (%d trips; itinerary leaves %d min before the matrix minute; matches the matrix within %d min: %d, not: %d)",
+                  g, nrow(trips), ITIN_LEAD_MIN, MATCH_TOL_MIN, sum(trips$itin_matches_matrix), sum(!trips$itin_matches_matrix)))
+
+  # --- Re-station: flagged pairs whose itinerary starts with a walk to another stop ------------
+  # The first leg of the itinerary is a walk from the departure station to the stop where the trip really starts
+  # (further than STATION_SAME_M from the assigned station). The departure station of these pairs is replaced by that stop; the matrix, the
+  # walk-cap check and the flag are run again from there. Result: pt_ch_fr_times_restation_<g>.csv (all pairs of the group;
+  # *_orig columns hold the values before the change). The walk between the two stations is NOT in the new time:
+  # it is kept in restation_walk_min. board_mode = mode of the first vehicle (RAIL, BUS, ...).
+  if (RESTATION) {
+    setorder(legs, pair_id, segment)
+    first_leg <- legs[, .SD[1], by = pair_id][mode == "WALK" & !is.na(leg_to_lat) & !is.na(leg_to_lon)]
+    cand <- merge(first_leg[, .(pair_id, restation_walk_min = segment_duration, new_lat = leg_to_lat, new_lon = leg_to_lon, new_name = to_stop)],
+                  p[flag_long_walk %in% TRUE, .(pair_id, nearest_stop_lat, nearest_stop_lon)], by = "pair_id")
+    cand <- merge(cand, transit[, .(board_mode = mode[1]), by = pair_id], by = "pair_id", all.x = TRUE)
+    cand <- merge(cand, trips[, .(pair_id, itin_matches_matrix, gap_legs_vs_matrix_min)], by = "pair_id", all.x = TRUE)
+    if (nrow(cand)) {
+      cand[, moved_m := as.numeric(sf::st_distance(
+        sf::st_as_sf(cand, coords = c("new_lon", "new_lat"), crs = 4326, remove = FALSE),
+        sf::st_as_sf(cand[, .(nearest_stop_lon, nearest_stop_lat)], coords = c("nearest_stop_lon", "nearest_stop_lat"), crs = 4326),
+        by_element = TRUE))]
+      cand <- cand[moved_m > STATION_SAME_M]
+      n_walk <- nrow(cand)
+      if (RESTATION_ONLY_MATCHED) cand <- cand[itin_matches_matrix %in% TRUE]
+      log_msg(sprintf("Re-station %s: %d flagged pairs walk to another station (> %d m from the assigned one); %d of them have an itinerary that matches the matrix (moved), %d do not (left as they are).",
+                      g, n_walk, STATION_SAME_M, nrow(cand), n_walk - nrow(cand)))
+    }
+    n_fl0 <- sum(p$flag_long_walk %in% TRUE)
+    log_msg(sprintf("Re-station %s: %d of %d flagged pairs start with a walk to another station (> %d m from the assigned one; first vehicle: %s).",
+                    g, nrow(cand), n_fl0, STATION_SAME_M,
+                    paste(sprintf("%s %d", names(table(cand$board_mode)), as.integer(table(cand$board_mode))), collapse = ", ")))
+    p_all <- copy(p)[, restationed := FALSE]
+    if (nrow(cand)) {
+      p2 <- copy(p[match(cand$pair_id, pair_id)])                       # same order as cand
+      p2[, `:=`(restationed = TRUE, nearest_stop_id_orig = nearest_stop_id, nearest_stop_name_orig = nearest_stop_name,
+                pt_time_min_orig = pt_time_min, pt_time_walkcap_fastest_min_orig = pt_time_walkcap_fastest_min, flag_long_walk_orig = flag_long_walk)]
+      p2[, `:=`(nearest_stop_id   = sprintf("%.6f|%.6f", cand$new_lat, cand$new_lon),
+                nearest_stop_name = fifelse(is.na(cand$new_name), "(walk end)", cand$new_name),
+                nearest_stop_lat = cand$new_lat, nearest_stop_lon = cand$new_lon,
+                restation_walk_min = cand$restation_walk_min, board_mode = cand$board_mode,
+                itin_matches_matrix = cand$itin_matches_matrix, itin_gap_min = cand$gap_legs_vs_matrix_min)]
+      tt2 <- route_pairs(p2, pcts, dep = dep_g, window = win_g, label = paste(g, "re-station"))
+      p2[, `:=`(pt_time_min = tt2[[cn_med]], pt_time_fastest_min = tt2[[cn_fast]], pt_time_walkcap_fastest_min = NA_real_, flag_long_walk = NA)]
+      ok2 <- which(!is.na(p2$pt_time_fastest_min))
+      p2[ok2, pt_time_walkcap_fastest_min := route_pairs(p2[ok2], FASTEST_PCT, dep = dep_g, window = win_g,
+                                                 max_walk_time = WALK_CAP_MIN)[[1]]]
+      p2[ok2, flag_long_walk := is.na(pt_time_walkcap_fastest_min) | (pt_time_walkcap_fastest_min - pt_time_fastest_min) > FLAG_EXTRA_MIN]
+      p_all <- rbindlist(list(p[!pair_id %in% p2$pair_id][, restationed := FALSE], p2), fill = TRUE)
+      p_all[restationed == FALSE, `:=`(nearest_stop_id_orig = nearest_stop_id, nearest_stop_name_orig = nearest_stop_name,
+                                       pt_time_min_orig = pt_time_min, pt_time_walkcap_fastest_min_orig = pt_time_walkcap_fastest_min,
+                                       flag_long_walk_orig = flag_long_walk)]
+      setorder(p_all, pair_id)
+      n_fl1 <- sum(p_all$flag_long_walk %in% TRUE)
+      log_msg(sprintf("Re-station %s: flagged pairs %d -> %d | of the %d moved pairs: flagged before %d, after %d | no time after the move: %d",
+                      g, n_fl0, n_fl1, nrow(p2), sum(p2$flag_long_walk_orig %in% TRUE), sum(p2$flag_long_walk %in% TRUE),
+                      sum(is.na(p2$pt_time_min))))
+      print(p2[, .(pairs = .N, flagged_before = sum(flag_long_walk_orig %in% TRUE), flagged_after = sum(flag_long_walk %in% TRUE),
+                   median_time_before = as.numeric(median(pt_time_min_orig, na.rm = TRUE)), median_time_after = as.numeric(median(pt_time_min, na.rm = TRUE)),
+                   median_walk_min = as.numeric(median(restation_walk_min))), by = board_mode][order(-pairs)])
+    }
+    out_cols <- setdiff(names(p_all), c("pair_key", "d_key"))
+    fwrite(p_all[, ..out_cols], file.path(OUT_DIR, sprintf("pt_ch_fr_times_restation_%s.csv", g)))
+    log_msg(sprintf("Wrote pt_ch_fr_times_restation_%s.csv", g))
+  }
 }
 
 r5r::stop_r5(r5r_core)

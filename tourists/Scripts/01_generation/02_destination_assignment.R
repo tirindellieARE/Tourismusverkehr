@@ -6,19 +6,19 @@
 # Some destinations resolve to a canton-level record (ADM1) instead of the town,
 # and the coordinate is then not where the tourist went. This script
 #   1. matches every survey destination to the GeoNames dump by GeoNames ID,
-#   2. adds the meaning of the GeoNames feature code (canton, commune, village, airport, ...),
-#   3. checks how well the survey lat/lon agrees with the dump's lat/lon for that ID,
-#   4. drops destinations outside Switzerland (GeoNames country != CH),
-#   5. snaps canton, district and commune records (ADM1/2/3) to hotels (HESTA accommodation statistics),
+#   2. drops destinations outside Switzerland (GeoNames country != CH),
+#   3. snaps canton, district and commune records (ADM1/2/3) to hotels (HESTA accommodation statistics),
 #      always to the biggest hotel (most arrivals) of a commune:
 #        ADM3 (commune)  : the biggest hotel of the commune gets all trips;
 #        ADM1/ADM2       : the trips are spread over the communes of the canton / district in proportion
 #                          to their arrivals, each commune passing its share to its biggest hotel.
-#      Result: columns alloc_* and the long table agqpv_geonames_hotel_alloc.csv. Records whose unit has
+#      An AIRPORT record whose survey name is empty or just the city name is treated as a commune record of that
+#      city (config.yml, geonames$airport_city),
+#      Result: columns alloc_* and the in-memory table alloc_out (record x hotel). Records whose unit has
 #      no hotel stay unsnapped (alloc_rule = 'none: ...', counted in the log; their point is not moved),
-#   6. draws, for every trip to a canton / district / commune record, one hotel at random with the hotel
+#   4. draws, for every trip to a canton / district / commune record, one hotel at random with the hotel
 #      shares as probabilities (fixed seed) and writes the survey with the new destinations,
-#   7. writes the place table and draws a map of the destinations (mapview).
+#   (no place table or map is written; the log reports the checks).
 #
 # Input  : <csv_out>/agqpv_clean.csv                (cleaned survey, incl. dest_geonameid)
 #          <csv_in>/<geonames_dump>                   (GeoNames CH.txt, snapshot matching the survey)
@@ -26,13 +26,10 @@
 #          <gpkg_in>/communes.gpkg                    (one polygon per commune, LV95)
 #          <gpkg_in>/districts_swissboundaries3d.gpkg (swissBOUNDARIES3D 2026-01, layer tlm_bezirksgebiet)
 #          Parameters: cfg$generation$geonames (dump, thresholds, hotels block) in Scripts/config.yml
-# Output : <csv_out>/agqpv_geonames_places.csv        (one row per distinct destination place)
-#          <csv_out>/agqpv_geonames_hotel_alloc.csv   (one row per ADM record x hotel: share, alloc_n_obs, alloc_weight)
-#          <csv_out>/agqpv_clean_destinations.csv     (agqpv_clean.csv, same rows, destination moved to a hotel;
+# Output : <csv_out>/agqpv_clean_destinations.csv     (agqpv_clean.csv, same rows, destination moved to a hotel;
 #                                                      original in dest_lat_orig / dest_long_orig, see dest_snap;
 #                                                      destination commune in dest_commune_nr / dest_commune / dest_canton)
-#          <fig_out>/geonames_destinations_map.html   (map)
-# Next script: 03_commune_assignment.R reads agqpv_clean_destinations.csv.
+# Next script: 03_origin_assignment.R reads agqpv_clean_destinations.csv.
 #
 # Join key to agqpv_clean.csv / agqpv.csv: dest_place, dest_lat, dest_long.
 #
@@ -52,22 +49,6 @@ source("Scripts/00_setup.R")   # defines cfg, paths (CSV_DIR, CSV_IN_DIR, GPKG_I
 gen <- cfg$generation          # settings of the 01_generation stage (config.yml)
 gn  <- gen$geonames            # settings of this script: dump file, thresholds, hotels block
 
-# --- Meaning of GeoNames feature codes -----------------------------------------
-# Only codes that matter for destinations; anything else falls back to "other feature".
-# type_group: what the point represents. "region" points are not a town centre.
-feature_lookup <- data.table(
-  fcode = c("ADM1", "ADM2", "ADM3", "ADM4", "ADMD", "RGN",
-            "PPLC", "PPLA", "PPLA2", "PPLA3", "PPLA4", "PPL", "PPLX", "PPLL", "PPLF", "PPLS", "PPLH",
-            "AIRP", "AIRB", "RSTN", "STN"),
-  feature_label = c("canton (ADM1)", "district (ADM2)", "commune (ADM3)", "sub-commune (ADM4)",
-                    "administrative division", "region",
-                    "capital", "seat of canton (PPLA)", "seat of district (PPLA2)",
-                    "seat of commune (PPLA3)", "seat of sub-commune (PPLA4)", "populated place",
-                    "section of populated place", "locality", "farm village", "populated places",
-                    "historical populated place",
-                    "airport", "air base", "railway station", "station"),
-  type_group = c(rep("administrative region", 6), rep("populated place", 11), rep("other feature", 4))
-)
 
 # --- Read cleaned survey ----------------------------------------------------------
 # agqpv_clean.csv (from 01_agqpv_clean.R) already has the survey filters and complete coordinates applied.
@@ -105,52 +86,12 @@ log_msg(sprintf("Dropping %d of %d places (%d of %d rows): GeoNames ID not found
 if (any(not_ch)) print(pl[not_ch][order(-n_obs), .(dest_place, geonameid, gn_name, gn_country, n_obs)][1:min(15, sum(not_ch))])
 pl <- pl[!not_ch]
 
-# Add the readable meaning of the feature code (feature_label) and the coarse group (type_group).
-# Codes that are not in feature_lookup are kept as they are and grouped as "other feature".
-pl <- merge(pl, feature_lookup, by.x = "gn_fcode", by.y = "fcode", all.x = TRUE, sort = FALSE)
-pl[, id_found := TRUE]   # all remaining places were found in the CH dump (the others were dropped above)
-pl[is.na(type_group), `:=`(type_group = "other feature", feature_label = gn_fcode)]
 
-# --- Check the coordinates ------------------------------------------------------
-# Great-circle distance in metres between two lat/lon points (inputs in degrees, vectorised).
-haversine_m <- function(lat1, lon1, lat2, lon2) {
-  r <- pi / 180
-  a <- sin((lat2 - lat1) * r / 2)^2 + cos(lat1 * r) * cos(lat2 * r) * sin((lon2 - lon1) * r / 2)^2
-  12742000 * asin(sqrt(a))
-}
-# Distance between the survey coordinate and the dump coordinate of the same GeoNames ID, then a class.
-# fcase() takes the first condition that is TRUE, so the order below matters.
-pl[, coord_diff_m := haversine_m(dest_lat, dest_long, gn_lat, gn_long)]
-pl[, coord_match := fcase(
-  is.na(dest_lat) | is.na(dest_long),   "survey has no coordinate",
-  !id_found,                            "ID not in dump",
-  coord_diff_m <= gn$match_m,           sprintf("match (<= %d m)", gn$match_m),
-  coord_diff_m <= gn$near_m,            sprintf("near (%d m - %d km)", gn$match_m, gn$near_m / 1000),
-  default =                             sprintf("differs (> %d km)", gn$near_m / 1000))]
 
 # --- Commune polygons -------------------------------------------------------------
 # communes.gpkg: one polygon per commune (LV95). Used to place ADM3 records and hotels in a commune.
 # GDENR = BFS commune number, GDENAME = name, KTNR / KTKZ = canton number / abbreviation.
 zones <-st_read(file.path(GPKG_IN_DIR, gn$communes_gpkg), quiet = TRUE)[, c("GDENR", "GDENAME", "KTNR", "KTKZ")]
-# Row index of the first polygon containing each point (NA if none). Points: sf object, any CRS.
-# max_dist (m): a point outside every polygon (e.g. a lake-shore hotel, the commune polygons stop at the
-# shore) takes the nearest polygon if it is at most max_dist away.
-first_hit_sf <- function(pts, polys, max_dist = 0) {
-  pts <- st_transform(pts, st_crs(polys))
-  hit <- vapply(st_intersects(pts, polys), function(i) if (length(i)) i[1] else NA_integer_, integer(1))
-  miss <- which(is.na(hit))
-  if (max_dist > 0 && length(miss)) {
-    nn <- st_nearest_feature(pts[miss, ], polys)
-    d  <- as.numeric(st_distance(pts[miss, ], polys[nn, ], by_element = TRUE))
-    hit[miss[d <= max_dist]] <- nn[d <= max_dist]
-  }
-  hit
-}
-# Same, for plain WGS84 lon/lat vectors (builds the sf points first).
-first_hit <- function(lon, lat, polys, max_dist = 0) {
-  pts <- st_as_sf(data.frame(lon, lat), coords = c("lon", "lat"), crs = 4326)   # lon/lat table -> sf points (WGS84)
-  first_hit_sf(pts, polys, max_dist)
-}
 # BFS commune number of the commune containing each lon/lat point (NA if none within snap_to_commune_m).
 commune_of <- function(lon, lat) zones$GDENR[first_hit(lon, lat, zones, gn$snap_to_commune_m)]
 # Commune (GDENR) of each ADM3 record: polygon containing the survey point
@@ -180,8 +121,8 @@ set(pl, adm3_rows, "dest_gdenr", commune_of(pl$dest_long[adm3_rows], pl$dest_lat
 # Hotel weights: arrivals (Ankuenfte) decide the biggest hotel and the commune share; the file is summed
 #                per hotel ID in case it holds one row per nationality.
 # Pooling: communes below hotels$small_share (1%) of the unit's arrivals are pooled, see "Share of each hotel".
-# Output: agqpv_geonames_hotel_alloc.csv, one row per record x hotel (share, alloc_n_obs, alloc_weight);
-#         places.csv gets alloc_* columns. A record without hotel in its unit (mostly ADM3 communes) is
+# Output: the record x hotel table `alloc_out` (share, alloc_n_obs, alloc_weight) is kept in memory only (used by the
+#         hotel draw below); pl gets alloc_* columns. A record without hotel in its unit (mostly ADM3 communes) is
 #         not moved and has alloc_rule = "none: no hotel in unit" (or "unit not resolved").
 
 # ---- Step 1: read the hotels -----------------------------------------------------
@@ -220,17 +161,31 @@ hotels[, district_id := fifelse(!is.na(hd), as.character(dist$bezirksnummer[hd])
 log_msg(sprintf("Hotels outside the commune polygons (dropped): %d; without district unit: %d",
                 sum(is.na(hotels$gdenr)), sum(is.na(hotels$district_id) & !is.na(hotels$gdenr))))
 
+# ---- Step 3a: airport records that stand for the city -------------------------------
+# city_airport = airport record whose survey name is empty or just the city's name; such a place is treated as a
+# commune record (ADM3) of that city. Names that say airport or add the airport's name are left alone.
+pl[, `:=`(city_airport = FALSE, city_gdenr = NA_integer_)]
+for (rid in names(gn$airport_city)) {
+  ac  <- gn$airport_city[[rid]]
+  hit <- which(pl$gn_fcode == "AIRP" & pl$geonameid == as.numeric(rid) &
+                 (is.na(pl$dest_place) | plain_place(pl$dest_place) %in% c("", plain_place(unlist(ac$names)))))
+  if (!ac$commune %in% zones$GDENR) stop("Commune ", ac$commune, " (airport_city ", rid, ") not in communes.gpkg")
+  if (length(hit)) set(pl, hit, c("city_airport", "city_gdenr"), list(TRUE, as.integer(ac$commune)))
+}
+log_msg(sprintf("Airport records standing for the city: %d places (%d rows)", sum(pl$city_airport), sum(pl$n_obs[pl$city_airport])))
+
 # ---- Step 3: find the unit (canton / district / commune) of each ADM record ----------
 # pid = row id of the place in `pl`, used to join the pieces back. `pu` has one row per ADM1/2/3 place;
 # unit_id is the key of its unit (canton abbreviation, district number or "K_<canton>", commune number)
 # and unit_rule says how it was found.
 pl[, pid := .I]
 lvl_map <- c(ADM1 = "canton", ADM2 = "district", ADM3 = "commune")
-pu <- pl[gn_fcode %in% names(lvl_map),
+pu <- pl[gn_fcode %in% names(lvl_map) | city_airport,
          .(pid, level = unname(lvl_map[gn_fcode]), gn_adm1, gn_adm2, dest_gdenr, gn_lat, gn_long,
-           unit_id = NA_character_, unit_rule = NA_character_)]
+           unit_id = NA_character_, unit_rule = NA_character_, city_airport, city_gdenr)]
+pu[city_airport == TRUE, `:=`(level = "commune", unit_id = as.character(city_gdenr), unit_rule = "airport record, city name only")]
 pu[level == "canton",  `:=`(unit_id = gn_adm1, unit_rule = "admin1 code")]
-pu[level == "commune" & !is.na(dest_gdenr), `:=`(unit_id = as.character(dest_gdenr), unit_rule = "commune polygon")]
+pu[level == "commune" & !is.na(dest_gdenr) & !city_airport, `:=`(unit_id = as.character(dest_gdenr), unit_rule = "commune polygon")]
 # Districts, three attempts in this order: (1) the GeoNames district code is a current district number;
 # (2) the district polygon containing the GeoNames point; (3) the canton has no districts -> whole canton.
 d_rows <- which(pu$level == "district")
@@ -246,13 +201,6 @@ if (length(rest)) {
   set(pu, to_canton, c("unit_id", "unit_rule"), list(paste0("K_", pu$gn_adm1[to_canton]), "canton has no districts"))
 }
 
-# Lookup unit_id -> readable name, used in the output tables.
-kt <-unique(st_drop_geometry(zones)[, c("KTNR", "KTKZ")])
-unit_names <- unique(rbind(
-  data.table(level = "commune",  unit_id = as.character(zones$GDENR), unit_name = zones$GDENAME),
-  data.table(level = "district", unit_id = as.character(dist$bezirksnummer), unit_name = dist$name),
-  data.table(level = "district", unit_id = paste0("K_", kt$KTKZ), unit_name = kt$KTKZ),
-  data.table(level = "canton",   unit_id = kt$KTKZ, unit_name = kt$KTKZ)), by = c("level", "unit_id"))
 
 # ---- Step 4: candidate hotels of each record ------------------------------------------
 # `hu` lists which unit a hotel belongs to at each level (a hotel appears three times: commune, district,
@@ -264,11 +212,9 @@ al <- merge(pu[!is.na(unit_id), .(pid, level, unit_id, unit_rule)], hu, by = c("
             all.x = TRUE, allow.cartesian = TRUE)
 al <- merge(al, hotels[, .(hotel_id, hotel_name, hotel_commune, hotel_lat, hotel_long, arrivals, nights, gdenr)],
             by = "hotel_id", all.x = TRUE)
-al <- merge(al, unit_names, by = c("level", "unit_id"), all.x = TRUE)
 
-# Per record: number of hotels, nights and arrivals in the unit (before reducing to one hotel per commune)
-al_sum <- al[, .(alloc_n_hotels = sum(!is.na(hotel_id)), alloc_unit_nights = sum(nights, na.rm = TRUE),
-                 alloc_n_communes = uniqueN(gdenr, na.rm = TRUE)), by = pid]
+# Per record: number of hotels in the unit (before reducing to one hotel per commune)
+al_sum <- al[, .(alloc_n_hotels = sum(!is.na(hotel_id))), by = pid]
 
 # ---- Step 5: one hotel per commune and the share of each -------------------------------
 # Share of each hotel (one hotel per commune, the one with the most arrivals; ties: more nights):
@@ -292,14 +238,11 @@ big[, `:=`(n_pooled = sum(small), pooled_share = sum(commune_share[small])), by 
 big[, is_target := seq_len(.N) %in% big[small == TRUE, .I[which.max(commune_share)], by = pid]$V1]
 big <- big[!small | is_target]                        # the other small communes drop out
 big[, share := fifelse(small, pooled_share, commune_share)]   # final share of each remaining hotel (sums to 1 per record)
-big[, share_basis := fifelse(level == "commune", "biggest hotel of the commune, all trips",
-                      fifelse(small, sprintf("pooled %d communes below %g%% -> biggest hotel of the biggest of them", n_pooled, 100 * small_share),
-                              "biggest hotel of the commune, commune share of unit arrivals"))]
 # Records whose commune has no hotel (ADM3 only): they get the hotel closest to the commune point
 # (the survey coordinate of the record), whichever commune it lies in; share = 1.
 #   snap_dist_point_m   = distance commune point -> hotel (straight line, LV95 metres)
 #   snap_dist_commune_m = distance hotel -> commune polygon (how far outside the commune the hotel is)
-no_hotel <- al[is.na(hotel_id), .(pid, level, unit_id, unit_rule, unit_name)]
+no_hotel <- al[is.na(hotel_id), .(pid, level, unit_id, unit_rule)]
 nn_tab <- NULL
 if (nrow(no_hotel)) {
   zcrs  <- st_crs(zones)
@@ -314,16 +257,12 @@ if (nrow(no_hotel)) {
   nn_tab <- merge(no_hotel, nn_tab, by = "pid")
   nn_tab <- merge(nn_tab, hotels[, .(hotel_id, hotel_name, hotel_commune, hotel_lat, hotel_long,
                                      arrivals, nights, gdenr)], by = "hotel_id", all.x = TRUE)
-  nn_tab[, `:=`(share = 1, share_basis = "closest hotel to the commune point (no hotel in the commune)")]
+  nn_tab[, share := 1]
 }
 # Put the records back that have no hotel at all (none left if the nearest-hotel step ran for all of them).
 al <- rbind(big[, !c("commune_share", "small", "n_pooled", "pooled_share", "is_target")],
             nn_tab, al[is.na(hotel_id) & !(pid %in% nn_tab$pid)], fill = TRUE)
-# Name of the commune polygon the hotel lies in (may differ from the "Gemeinde" text of the hotel file)
-al <- merge(al, unique(st_drop_geometry(zones)[, c("GDENR", "GDENAME")]), by.x = "gdenr", by.y = "GDENR",
-            all.x = TRUE, sort = FALSE)
-setnames(al, "GDENAME", "hotel_commune_polygon")
-# ---- Step 6: describe the outcome per record and write the tables ---------------------
+# ---- Step 6: describe the outcome per record and check the shares ---------------------
 # alloc_rule says what happened to each record (none = no hotel found, the point is not moved).
 pu <- merge(pu, al_sum, by = "pid", all.x = TRUE)
 pu[, alloc_rule := fcase(is.na(unit_id),            "none: unit not resolved",
@@ -331,50 +270,22 @@ pu[, alloc_rule := fcase(is.na(unit_id),            "none: unit not resolved",
                          alloc_n_hotels == 0,       "none: no hotel in unit",
                          level == "commune",        paste0("biggest hotel of commune (", unit_rule, ")"),
                          default = paste0("biggest hotel per commune: share of arrivals (", unit_rule, ")"))]
-# Add the alloc_* columns (level, unit, hotels in unit, rule) to the place table
-pl <- merge(pl, merge(pu[, .(pid, alloc_level = level, alloc_unit_id = unit_id, alloc_n_hotels, alloc_unit_nights, alloc_rule)],
-                      unit_names[, .(alloc_level = level, alloc_unit_id = unit_id, alloc_unit_name = unit_name)],
-                      by = c("alloc_level", "alloc_unit_id"), all.x = TRUE),
-            by = "pid", all.x = TRUE, sort = FALSE)
+pl <- merge(pl, pu[, .(pid, alloc_level = level, alloc_rule)], by = "pid", all.x = TRUE, sort = FALSE)
 
-# Long table: record x hotel. alloc_n_obs / alloc_weight = the record's trips / weight times the hotel's share.
-alloc_out <- merge(pl[, .(pid, dest_place, dest_lat, dest_long, geonameid, gn_fcode, n_obs, weight)],
-                   al[, .(pid, alloc_level = level, unit_id, unit_name, hotel_id, hotel_name, hotel_commune,
-                          hotel_commune_polygon, commune_n_hotels, commune_arrivals,
-                          hotel_lat, hotel_long, hotel_arrivals = arrivals, hotel_nights = nights, share, share_basis,
-                          snap_dist_point_m, snap_dist_commune_m)],
-                   by = "pid")
+# Table record x hotel (kept in memory, used by the draw). alloc_n_obs / alloc_weight = the record's trips / weight
+# times the hotel's share.
+alloc_out <- merge(pl[, .(pid, dest_place, dest_lat, dest_long, geonameid, n_obs, weight)],
+                   al[, .(pid, hotel_id, share)], by = "pid")
 alloc_out[, `:=`(alloc_n_obs = n_obs * share, alloc_weight = weight * share)]
 alloc_out <- alloc_out[order(-n_obs, dest_place, -share)][, pid := NULL]
-alloc_file <- file.path(CSV_DIR, gen$out$geonames_hotel_alloc)
-fwrite(alloc_out, alloc_file)
-log_msg(sprintf("Wrote %s (%d record x hotel rows)", alloc_file, nrow(alloc_out)))
 
-# Console checks: allocation by level, unsnapped records, resolved districts, and a consistency check
-# (the shares of every place must sum to 1 and the allocated trips must equal the original trips).
-# Communes without hotel: how far is the closest hotel? (one row per place; trips = survey rows)
-cat("\n--- Communes without hotel: distance to the closest hotel ---\n")
-if (!is.null(nn_tab)) {
-  nd <- merge(nn_tab[, .(pid, snap_dist_point_m, snap_dist_commune_m)], pl[, .(pid, n_obs)], by = "pid")
-  nd[, bin := cut(snap_dist_commune_m / 1000, c(0, 1, 2, 5, 10, Inf), c("<1 km", "1-2 km", "2-5 km", "5-10 km", ">10 km"), right = FALSE)]
-  print(nd[, .(places = .N, trips = sum(n_obs), pct_places = round(100 * .N / nrow(nd), 1)), by = bin][order(bin)])
-  qs <- function(v) round(quantile(v, c(.1, .25, .5, .75, .9, 1)) / 1000, 2)
-  print(rbind(`hotel to commune polygon (km)` = qs(nd$snap_dist_commune_m), `hotel to commune point (km)` = qs(nd$snap_dist_point_m)))
-}
-cat("\n--- Hotel allocation by record level ---\n")
-print(pl[!is.na(alloc_level), .(places = .N, rows = sum(n_obs),
-                                rows_with_hotels = sum(n_obs[!grepl("^none", alloc_rule)]),
-                                pct_rows_with_hotels = round(100 * sum(n_obs[!grepl("^none", alloc_rule)]) / sum(n_obs), 1),
-                                median_hotels_per_unit = as.numeric(median(alloc_n_hotels[!grepl("^none", alloc_rule)]))),
-           by = alloc_level][order(alloc_level)])
+# Console checks: records left unsnapped, and a consistency check (the shares of every place must sum to 1
+# and the allocated trips must equal the original trips).
 uns <- pl[!is.na(alloc_level) & grepl("^none", alloc_rule)]
 log_msg(sprintf("Unsnapped (no hotel in unit / unit not resolved): %d of %d ADM places (%d of %d rows); ADM3: %d of %d places (%d of %d rows)",
                 nrow(uns), sum(!is.na(pl$alloc_level)), sum(uns$n_obs), sum(pl$n_obs[!is.na(pl$alloc_level)]),
                 sum(uns$alloc_level == "commune"), sum(pl$alloc_level %in% "commune"),
                 sum(uns$n_obs[uns$alloc_level == "commune"]), sum(pl$n_obs[pl$alloc_level %in% "commune"])))
-cat("\n--- Allocation rule ---\n");  print(pl[!is.na(alloc_level), .(places = .N, rows = sum(n_obs)), by = alloc_rule][order(-rows)])
-cat("\n--- Districts (ADM2 records): resolved unit ---\n")
-print(pl[alloc_level == "district", .(dest_place, n_obs, alloc_unit_id, alloc_unit_name, alloc_n_hotels, alloc_rule)][order(-n_obs)], nrows = 60)
 chk <- alloc_out[!is.na(share), .(s = sum(share), a = sum(alloc_n_obs), n = n_obs[1]), by = .(dest_place, dest_lat, dest_long)]
 cat(sprintf("\nCheck: shares sum to 1 for all %d allocated places (max error %.2e); allocated rows %.0f = %.0f\n",
             nrow(chk), max(abs(chk$s - 1)), sum(chk$a), sum(chk$n)))
@@ -427,14 +338,15 @@ full <- merge(full, pl[, c(key, "gn_fcode", "alloc_rule"), with = FALSE], by = k
 setorder(full, row_id)                                              # back to the original row order
 
 full[, `:=`(dest_lat_orig = dest_lat, dest_long_orig = dest_long)]
-full[, dest_snap := fcase(!is.na(hotel_id) & grepl("^closest", alloc_rule), "closest hotel (no hotel in commune)",
+full[, dest_snap := fcase(!is.na(hotel_id) & grepl("airport record", alloc_rule), "city hotel (airport record, city name only)",
+                          !is.na(hotel_id) & grepl("^closest", alloc_rule), "closest hotel (no hotel in commune)",
                           !is.na(hotel_id),               "hotel (random draw by share)",
                           is.na(gn_fcode),                "unchanged: destination not in Switzerland",
                           is.na(alloc_rule),              "unchanged: not a canton/district/commune record",
                           default =                       paste0("unchanged: ", sub("^none: ", "", alloc_rule)))]
 full[!is.na(hotel_id), `:=`(dest_lat = hotel_lat, dest_long = hotel_long)]   # the new destination
 
-# Commune of the (new) destination, recorded here so that 03_commune_assignment.R only needs the origins:
+# Commune of the (new) destination, recorded here so that 04_commune_assignment.R only needs the origins:
 #   dest_commune_nr = BFS commune number (GDENR), dest_commune = commune name, dest_canton = canton abbreviation.
 # Trips moved to a hotel take the commune of the hotel; all other trips take the commune polygon that contains
 # their destination point (points up to snap_to_commune_m outside a polygon take the nearest commune; NA if farther,
@@ -469,64 +381,3 @@ Draw check (seed %s): %d hotels expected, %d got at least one trip; deviation dr
             100 * sum(abs(cmp$drawn_trips - cmp$exp_trips)) / sum(cmp$drawn_trips),
             100 * sum(abs(cmp$drawn_weight - cmp$exp_weight)) / sum(cmp$drawn_weight)))
 
-# --- Summaries --------------------------------------------------------------------
-# Share of survey rows by GeoNames record type, feature code and coordinate agreement.
-tot <- sum(pl$n_obs)
-summ <- function(by) {   # places, rows and % of rows, grouped by the given column(s)
-  s <- pl[, .(places = .N, rows = sum(n_obs), pct_rows = round(100 * sum(n_obs) / tot, 1)), by = by]
-  s[order(-rows)]
-}
-cat("\n--- GeoNames type of the destination record ---\n");  print(summ("type_group"))
-cat("\n--- Feature codes ---\n");                           print(summ(c("type_group", "gn_fcode", "feature_label")))
-cat("\n--- Coordinate agreement survey vs GeoNames dump (matched by ID) ---\n"); print(summ("coord_match"))
-cat("\n--- Canton-level (ADM1) destinations ---\n")
-print(pl[gn_fcode == "ADM1", .(rows = sum(n_obs)), by = .(geonameid, gn_name, gn_lat, gn_long)][order(-rows)], nrows = 50)
-
-# --- Write ----------------------------------------------------------------------
-# Place table: one row per distinct destination place, GeoNames info, coordinate check and alloc_* columns.
-# (The place x hotel table with the shares was written above.)
-out <-pl[order(-n_obs), .(dest_place, dest_lat, dest_long, geonameid, n_obs, weight,
-                           gn_name, gn_fcode, feature_label, type_group, gn_lat, gn_long,
-                           coord_diff_m = round(coord_diff_m, 1), coord_match,
-                           alloc_level, alloc_unit_id, alloc_unit_name, alloc_n_hotels, alloc_unit_nights, alloc_rule)]
-out[, gn_name := enc2utf8(gn_name)]
-out_file <- file.path(CSV_DIR, gen$out$geonames_places)
-fwrite(out, out_file)
-log_msg(sprintf("Wrote %s (%d places)", out_file, nrow(out)))
-
-# --- Map -------------------------------------------------------------------------
-# Destinations as points, coloured by the GeoNames type of their record; marker size ~ rows.
-# Click a point for name, feature code, rows and the distance to the GeoNames coordinate.
-# Canton-level (ADM1) points are the ones that can sit away from the town they name.
-library(mapview)
-mapviewOptions(fgb = FALSE)   # plain leaflet markers; FlatGeobuf mode can render blank in the viewer
-
-map_dt <- out[!is.na(dest_lat) & !is.na(dest_long)]
-map_dt[, `:=`(type_group = factor(type_group, levels = c("populated place", "administrative region",
-                                                          "other feature", "ID not in dump")),
-              point_size = pmax(3, pmin(15, 2 + sqrt(n_obs))))]
-map_sf <- st_as_sf(map_dt, coords = c("dest_long", "dest_lat"), crs = 4326, remove = FALSE)
-
-type_cols <- c("populated place" = "#2c7fb8", "administrative region" = "#d95f0e",
-               "other feature" = "#7b3294", "ID not in dump" = "grey40")
-
-# Light-weight popup (one short HTML string per point, no per-point tables)
-map_sf$popup_txt <- sprintf("<b>%s</b><br>GeoNames: %s (%s)<br>rows: %d<br>diff to GeoNames: %s m<br>%s",
-                            map_sf$dest_place, map_sf$gn_name, map_sf$gn_fcode, map_sf$n_obs,
-                            map_sf$coord_diff_m, map_sf$coord_match)
-
-# Esri basemaps: OSM blocks tile requests from a local .html (403), CartoDB now needs an API key
-m <- mapview(map_sf, zcol = "type_group", layer.name = "GeoNames type",
-             map.types = c("Esri.WorldGrayCanvas", "Esri.WorldStreetMap", "Esri.WorldImagery"),
-             col.regions = type_cols, alpha.regions = 0.7, cex = map_sf$point_size,
-             label = paste0(map_sf$dest_place, " (", map_sf$n_obs, " rows)"),
-             popup = map_sf$popup_txt)
-# Canton records (ADM1) on their own layer
-adm1 <- map_sf[map_sf$gn_fcode %in% "ADM1", ]
-m <- m + mapview(adm1, layer.name = "Canton records (ADM1)", col.regions = "red", color = "black",
-                 cex = 7, label = adm1$dest_place, popup = adm1$popup_txt)
-print(m)
-
-map_file <- file.path(FIG_DIR, "geonames_destinations_map.html")
-htmlwidgets::saveWidget(m@map, map_file, selfcontained = FALSE)
-log_msg(sprintf("Wrote %s", map_file))

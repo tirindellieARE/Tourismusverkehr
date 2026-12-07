@@ -1,6 +1,8 @@
 # ============================================================
 # 01_agqpv_clean.R
 # Cleans the raw border survey (AGQPV 2015) for the tourist model.
+# Keeps leisure trips that start abroad (STARTORTLANDISO != CH), by people living abroad
+# (residence_country = WOHNORTLAND != 1), with destination in Switzerland.
 #
 # Input  : <csv_in>/Finale_Auswertungsdatenbank_AGQPV2015_V2.csv
 # Output : <csv_out>/agqpv_clean.csv
@@ -14,18 +16,24 @@ gen <- cfg$generation
 # --- Read raw survey ----------------------------------------------------------
 raw <- fread(file.path(CSV_IN_DIR, gen$survey_csv), encoding = gen$survey_encoding)
 
-# --- Filter: foreign start, destination in CH, leisure trips -------------------
-agqpv <- raw[STARTORTLANDISO != gen$filter$exclude_start_country &
+# --- Filter: foreign start, foreign residence, destination in CH, leisure trips -
+# STARTORTLANDISO not CH/LI: the trip starts abroad (Liechtenstein is dropped for now)
+# WOHNORTLAND != 1 (CH)    : the person lives abroad (stored as residence_country below)
+# (%in% keeps rows with a missing residence country; the survey fills it for every row.)
+agqpv <- raw[!(STARTORTLANDISO %in% gen$filter$exclude_start_country) &
+               !(WOHNORTLAND %in% gen$filter$exclude_residence_country) &
                ZIELORTLAND == gen$filter$dest_country_code &
                FAHRTZWECK  == gen$filter$trip_purpose]
+log_msg(sprintf("Filtered %d raw rows to %d (start abroad, residence abroad, destination in CH, leisure)",
+                nrow(raw), nrow(agqpv)))
 
 # --- Select and rename columns -------------------------------------------------
 old_names <- c("BEFRAGUNGSORTID", "BEFRAGUNGSORT", "WOHNORTLAND", "WOHNORTORTLATITUDE", "WOHNORTORTLONGITUDE",
-               "STARTORTLAND", "STARTORTORTLATITUDE", "STARTORTORTLONGITUDE",
+               "STARTORTLAND", "STARTORTORTLATITUDE", "STARTORTORTLONGITUDE", "STARTORTORT", "STARTORTORTGEONAMESID",
                "ZIELORTORTLATITUDE", "ZIELORTORTLONGITUDE", "ZIELORTORT", "ZIELORTGEONAMESID",
                "ANZAHLUEBERNACHTUNGEN", "VERKEHRSTRAEGER", "GEWICHT")
-new_names <- c("grenz_id", "grenz", "nationality", "residence_lat", "residence_long",
-               "origin_country", "origin_lat", "origin_long",
+new_names <- c("grenz_id", "grenz", "residence_country", "residence_lat", "residence_long",
+               "origin_country", "origin_lat", "origin_long", "origin_place", "origin_geonameid",
                "dest_lat", "dest_long", "dest_place", "dest_geonameid", "n_nights", "border_mode", "weight")
 agqpv <- agqpv[, ..old_names]
 setnames(agqpv, old_names, new_names)

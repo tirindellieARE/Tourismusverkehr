@@ -23,7 +23,7 @@
 #
 # The agent's chosen alternative is the AMR region containing their actual
 # destination zone (data/output/zone_to_amr101.csv). Swiss tourists
-# (nationality == 1) excluded, matching 04_destination_choice.R.
+# (residence_country == 1) excluded, matching 04_destination_choice.R.
 #
 # run_destination_model_amr(n_agents)  -- one estimation run, your choice of
 #   sample size, attractivity variable subset, agent subgroup, EMU lookup, and
@@ -40,17 +40,17 @@ suppressPackageStartupMessages({
 # 1. LOAD DATA
 # =============================================================================
 
-agents <- fread("data/output/agqpv.csv")
+agents <- fread("data/output/csv/agqpv.csv")
 agents[, agent_id := .I]
 
-agents_noswiss <- agents[nationality != 1]
+agents_noswiss <- agents[residence_country != 1]
 cat(sprintf("Agents after removing Swiss : %d  (removed %d)\n",
     nrow(agents_noswiss), nrow(agents) - nrow(agents_noswiss)))
 
 agents_noswiss[, nat_group := fcase(
-  nationality == 2, "DE",
-  nationality == 4, "FR",
-  nationality == 5, "IT",
+  residence_country == 2, "DE",
+  residence_country == 4, "FR",
+  residence_country == 5, "IT",
   default           = "other"
 )]
 NAT_LEVELS <- sort(unique(agents_noswiss$nat_group))

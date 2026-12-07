@@ -24,7 +24,8 @@ generation:
 
   # Raw-survey filters (AGQPV codes)
   filter:
-    exclude_start_country: "CH"   # STARTORTLANDISO != this (keep trips starting abroad)
+    exclude_start_country: ["CH", "LI"]   # STARTORTLANDISO not in this list (keep trips starting abroad; LI dropped for now)
+    exclude_residence_country: 1  # WOHNORTLAND != this (1 = CH: drop Swiss residents) -> column residence_country
     dest_country_code:     1      # ZIELORTLAND == this (destination in Switzerland)
     trip_purpose:          5      # FAHRTZWECK == this (leisure)
 
@@ -32,10 +33,17 @@ generation:
   geonames:
     dump:    "geonames_CH_20130506/CH.txt"   # in paths$csv_in; snapshot the survey was geocoded with
     country: "CH"     # keep only destinations whose GeoNames record has this country code
-    match_m: 100      # survey coordinate within this distance of the GeoNames coordinate = match
-    near_m:  1000     # beyond match_m up to this = near; further = differs
     communes_gpkg: "communes.gpkg"   # commune polygons (one per commune), in paths$gpkg_in
     snap_to_commune_m: 150   # point outside every commune polygon (lake shore) -> nearest commune if within this distance
+    # Destinations on an airport record whose survey name is empty or just the city name: treated as that city (commune
+    # rule: its biggest hotel). A name that says airport or adds the airport's name stays at the airport.
+    airport_city:   # GeoNames record ID: city names as the survey writes them, BFS commune number
+      "6299722": { names: ["Zürich", "Zurich", "Zurigo"], commune: 261 }
+      "2660644": { names: ["Genève", "Genf", "Geneva", "Ginevra"], commune: 6621 }
+      "6299720": { names: ["Bern", "Berne", "Berna"], commune: 351 }
+      "6299719": { names: ["Lugano"], commune: 5192 }
+      "7730644": { names: ["Locarno"], commune: 5113 }
+      "7730641": { names: ["Interlaken"], commune: 581 }
     hotels:                                   # canton/district/commune records are spread over hotels (01b)
       file:            "hesta_pasta_clean.csv"             # in paths$csv_out; ID, Name, Gemeinde, E, N (LV95), Ankuenfte, Logiernaechte
       nights_col:      "Logiernaechte"                      # weight used to share trips between hotels
@@ -45,28 +53,151 @@ generation:
       small_share:     0.01     # communes below this share of the unit's arrivals are pooled onto the biggest hotel of the biggest of them
       seed:            2015     # random seed of the hotel draw (reproducible)
 
-  # --- 03_commune_assignment.R ---
+  # --- 03_origin_assignment.R ---
+  origin_geonames:
+    dumps:   # in paths$csv_in; same snapshot date as the CH dump above
+      - "geonames_foreign_20130506/DE.txt"
+      - "geonames_foreign_20130506/FR.txt"
+      - "geonames_foreign_20130506/IT.txt"
+      - "geonames_foreign_20130506/AT.txt"
+  origin_airports:   # origins on a GeoNames airport record (feature code AIRP)
+    file: "ourairports_20261207/airports.csv"   # in paths$csv_in; only reported (scheduled flights), not used by the rule
+    match_km: 6                  # airport list entry within this distance (scheduled one preferred)
+    not_scheduled: [6299596]     # Brescia/Ghedi air base: the scheduled airport within 6 km is the neighbouring one
+    # RULE: an airport trip is moved to the town below only if the survey place name is empty or is just that town's
+    # name. If the name says airport or adds the airport's own name ("Bergamo / Orio al Serio", "Lyon - Satolas"),
+    # the trip stays at the airport. Records without a town below (CDG, Malpensa, ...) always stay.
+    also_city_only: ["Landsberg", "Beringen"]   # survey names also moved: short for Landsberg am Lech; a Swiss village name on the Dresden record
+    # GeoNames record ID: town name as in the dump
+    towns:
+      "6299665": "Hohenems"
+      "6299671": "Salzburg"
+      "6299668": "Graz"
+      "6296527": "Karlsruhe"
+      "3208823": "Friedrichshafen"
+      "3208174": "Hamburg"
+      "3206096": "Düsseldorf"
+      "8299240": "Pforzheim"
+      "3206636": "Hannover"
+      "3208171": "Bremen"
+      "3209038": "Dresden"
+      "6296864": "Wiesbaden"
+      "6296531": "Kassel"
+      "6296507": "Magdeburg"
+      "6296505": "Altenburg"
+      "6290293": "Frankfurt am Main"
+      "3208632": "Braunschweig"
+      "3207669": "Aachen"
+      "3208388": "Fürstenfeldbruck"
+      "3209129": "Cottbus"
+      "6296511": "Nürnberg"
+      "3208393": "Landsberg am Lech"
+      "6615410": "Leipzig"
+      "3206311": "Laupheim"
+      "3208387": "Erding"
+      "6694616": "Annemasse"
+      "6694664": "Pontarlier"
+      "6694618": "Annecy"
+      "6299418": "Nice"
+      "6299401": "Lyon"
+      "6299417": "Marseille"
+      "6299475": "Strasbourg"
+      "6694590": "Belfort"
+      "6299477": "Toulon"
+      "6299468": "Dijon"
+      "6299405": "Grenoble"
+      "6694763": "Angoulême"
+      "6299398": "Chambéry"
+      "6694660": "Épinal"
+      "6299392": "Bastia"
+      "6694657": "La Baule-Escoublac"
+      "6299377": "Pau"
+      "6299421": "Montpellier"
+      "6299399": "Clermont-Ferrand"
+      "6694540": "Toulouse"
+      "6299384": "Albi"
+      "6299575": "Bergamo"
+      "7730099": "Varese"
+      "8299046": "Merano"
+      "6299596": "Brescia"
+      "6299632": "Roma"
+      "6299576": "Torino"
+      "6299601": "Verona"
+      "6301782": "Novara"
+      "6299628": "Pisa"
+      "6301784": "Brescia"
+      "7730633": "Lucca"
+      "6299573": "Olbia"
+      "7668320": "Aosta"
+      "6299577": "Albenga"
+
+  origin_areas:   # origins on a region / province / department / district record: moved to its main town (capital or seat)
+    towns:        # GeoNames record ID: town
+      "2822542": "Erfurt"              # Thueringen
+      "2862926": "Hannover"            # Niedersachsen
+      "2951839": "München"             # Bayern
+      "2842565": "Magdeburg"           # Sachsen-Anhalt
+      "3220858": "Regensburg"          # Landkreis Regensburg
+      "2947109": "Friedrichshafen"     # Bodenseekreis
+      "2766823": "Salzburg"            # Land Salzburg
+      "2762300": "Bregenz"             # Vorarlberg
+      "2763586": "Innsbruck"           # Tirol
+      "2766817": "Salzburg"            # Salzburg Umgebung
+      "2778057": "Graz"                # Graz Umgebung
+      "2774346": "Kitzbühel"           # Bezirk Kitzbuehel
+      "2775219": "Innsbruck"           # Bezirk Innsbruck
+      "3038033": "Strasbourg"          # Alsace
+      "3030293": "Rennes"              # Bretagne
+      "3013736": "Annecy"              # Haute-Savoie
+      "3012715": "Grenoble"            # Isere
+      "2976082": "Mâcon"               # Saone-et-Loire
+      "2975517": "Chambéry"            # Savoie
+      "3019599": "Évry"                # Essonne
+      "3038050": "Digne-les-Bains"     # Alpes-de-Haute-Provence
+      "2967196": "Versailles"          # Yvelines
+      "2971071": "Pontoise"            # Val-d'Oise
+      "3023514": "Ajaccio"             # Corse-du-Sud
+      "2997523": "Agen"                # Lot-et-Garonne
+      "2997857": "Orléans"             # Loiret
+      "3013737": "Vesoul"              # Haute-Saone
+      "6457372": "Le Raincy"           # Arrondissement du Raincy
+      "3165361": "Firenze"             # Toscana
+      "2525468": "Catanzaro"           # Calabria
+      "3164857": "Aosta"               # Valle d'Aosta
+      "2523228": "Cagliari"            # Sardegna
+      "3177401": "Bologna"             # Emilia-Romagna
+      "3174618": "Milano"              # Lombardia
+      "3165244": "Trento"              # Trentino-Alto Adige
+      "3176525": "Trieste"             # Friuli Venezia Giulia
+      "3182306": "Potenza"             # Basilicata
+      "3174725": "Genova"              # Liguria
+      "3169524": "Reggio nell'Emilia"  # Provincia di Reggio Emilia
+      "6955700": "Monza"               # Monza e Brianza
+      "3172391": "Napoli"              # Provincia di Napoli
+      "3171172": "Pesaro"              # Pesaro e Urbino
+
+  # --- 04_commune_assignment.R ---
   zones_gpkg: "zones_communes.gpkg"   # Swiss zones/communes, in paths$gpkg_in
   lau:                                # foreign municipalities (Eurostat GISCO LAU)
     year: 2024
     countries: ["IT", "FR", "AT", "DE"]   # Switzerland excluded (own layer)
+    snap_to_commune_m: 1000   # origin outside every foreign commune polygon -> nearest commune if within this distance (m); 0 = off
     url_template:  "https://gisco-services.ec.europa.eu/distribution/v2/lau/gpkg/LAU_RG_01M_%d_4326.gpkg"
     file_template: "LAU_RG_01M_%d_4326.gpkg"   # in paths$gpkg_in, downloaded if missing
 
   # --- Output file names (in paths$csv_out) ---
   out:
     agqpv_clean: "agqpv_clean.csv"   # output of 01
-    geonames_places: "agqpv_geonames_places.csv"   # output of 02_destination_assignment
-    geonames_hotel_alloc: "agqpv_geonames_hotel_alloc.csv"   # output of 02_destination_assignment: place x hotel shares
     agqpv_clean_destinations: "agqpv_clean_destinations.csv"   # output of 02_destination_assignment: agqpv_clean with destinations drawn to hotels
-    agqpv:       "agqpv.csv"         # output of 03_commune_assignment; input to 02_travel_time
+    agqpv_clean_origins: "agqpv_clean_origins.csv"   # output of 03_origin_assignment
+    agqpv:       "agqpv.csv"         # output of 04_commune_assignment; input to 02_travel_time
 
 # ============================================================
 # 02_travel_time
 # ============================================================
 
 # --- Input data ---
-input_csv: "data/output/csv/agqpv.csv"    # output of 01_generation/03_commune_assignment.R (UTF-8)
+input_csv: "data/output/csv/agqpv.csv"    # output of 01_generation/04_commune_assignment.R (UTF-8)
 input_encoding: "UTF-8"
 
 # --- Column names in the input CSV (edit if your headers differ) ---
