@@ -1,6 +1,6 @@
 # ============================================================
 # pt_r5r_rail_ch_fr_fixed_test.R   (one-off test, archived in butta/)
-# Split out of the former pt_r5r_rail_ch_fr_fixed.R (now OEV/FR_CH/02_clean_CH_gtfs.R,
+# Split out of the former pt_r5r_rail_ch_fr_fixed.R (now OEV/00_clean_CH_gtfs.R,
 # which only produces the frequency-fixed Swiss GTFS feed).
 #
 # Before/after test of that fix: re-routes the 100-tourist sample of the earlier

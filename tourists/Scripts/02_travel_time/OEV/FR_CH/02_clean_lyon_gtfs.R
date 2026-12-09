@@ -1,5 +1,5 @@
 # ============================================================
-# 01b_clean_lyon_gtfs.R
+# 02_clean_lyon_gtfs.R
 # Fixes the TCL (Lyon) GTFS feed so that r5r accepts it.
 # r5r refuses to build a network with HIGH-priority GTFS errors. The TCL feed has stops
 # whose parent_station does not exist in stops.txt (e.g. stops 21938 and 21939 point to
@@ -10,7 +10,7 @@
 # OUTPUT  data/output/gtfs/fr.Lyon.gtfs.clean.zip   used by 03_pt_r5r_ch_fr_build_network.R
 #
 # Run from the project root:
-#   source("Scripts/02_travel_time/OEV/FR_CH/01b_clean_lyon_gtfs.R")
+#   source("Scripts/02_travel_time/OEV/FR_CH/02_clean_lyon_gtfs.R")
 # ============================================================
 
 source("Scripts/00_setup.R")   # sets the project root, loads data.table, defines ensure_dir()

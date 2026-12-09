@@ -17,12 +17,12 @@
 #   the street network, its stations can't be linked and those trips fail.
 #
 # GTFS FEEDS (copied into NET_DIR)
-#   ch.freqfixed.gtfs.zip     Swiss national feed, frequencies expanded (02_clean_CH_gtfs.R)
+#   ch.freqfixed.gtfs.zip     Swiss national feed, frequencies expanded (../00_clean_CH_gtfs.R)
 #   fr.gtfs.zip               SNCF national feed (TER, Intercités, TGV)
 #   fr.Paris.gtfs.clean.zip   IDFM feed (metro, RER, Transilien, tram),
-#                             cleaned with 01_clean_fr_gtfs.R
+#                             cleaned with 01_clean_paris_gtfs.R
 #   fr.Lyon.gtfs.clean.zip    TCL Lyon (metro, tram, funicular, bus), cleaned with
-#                             01b_clean_lyon_gtfs.R (the raw feed has stops with a
+#                             02_clean_lyon_gtfs.R (the raw feed has stops with a
 #                             non-existent parent_station, which stops the r5r build)
 #   fr.Dijon.gtfs.zip         Divia Dijon (tram, bus), used as downloaded
 #   Feed file names must stay distinct: R5 uses them as feed IDs.
@@ -34,7 +34,7 @@
 #            account needed); also on transport.data.gouv.fr, dataset "Réseau urbain TCL".
 #     Dijon  transport.data.gouv.fr, dataset "gtfs-diviamobilites" (gtfs-diviamobilites-current.zip)
 #     Paris  transport.data.gouv.fr / IDFM, "Horaires prévus sur les lignes de transport
-#            en commun d'Île-de-France (GTFS)"; clean it with 01_clean_fr_gtfs.R
+#            en commun d'Île-de-France (GTFS)"; clean it with 01_clean_paris_gtfs.R
 #   Local feeds are replaced often and each is valid for a few weeks only (the Paris one
 #   for ~5 weeks, TCL from its feed_start_date). cfg$pt$departure_date must be a day with
 #   service in ALL of them; the script checks this (check_feed_dates) before building.
@@ -78,9 +78,9 @@ FR_PBF <- "data/input/osm/france-latest.osm.pbf"
 DE_PBF <- "data/input/osm/baden-wuerttemberg-latest.osm.pbf"
 
 # GTFS: raw feeds in data/input/gtfs, feeds produced by our own scripts in data/output/gtfs
-#   ch.freqfixed.gtfs.zip     <- frequencies expanded (02_clean_CH_gtfs.R)
-#   fr.Paris.gtfs.clean.zip   <- 01_clean_fr_gtfs.R
-#   fr.Lyon.gtfs.clean.zip    <- 01b_clean_lyon_gtfs.R
+#   ch.freqfixed.gtfs.zip     <- frequencies expanded (../00_clean_CH_gtfs.R)
+#   fr.Paris.gtfs.clean.zip   <- 01_clean_paris_gtfs.R
+#   fr.Lyon.gtfs.clean.zip    <- 02_clean_lyon_gtfs.R
 #   fr.Dijon.gtfs.zip         raw feed, no cleaning needed
 GTFS_FEEDS <- c("data/output/gtfs/ch.freqfixed.gtfs.zip",
                 "data/input/gtfs/fr.gtfs.zip",

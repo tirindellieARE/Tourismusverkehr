@@ -1,5 +1,5 @@
 # ============================================================
-# 01_clean_fr_gtfs.R
+# 01_clean_paris_gtfs.R
 # Cleans the Île-de-France Mobilités GTFS feed so it can be combined with
 # the SNCF feed in an r5r network:
 #   1. removes on-demand (GTFS-Flex) trips that have no arrival/departure times
@@ -14,13 +14,13 @@
 # ============================================================
 
 # Run from the project root:
-#   source("Scripts/02_travel_time/OEV/FR_CH/01_clean_fr_gtfs.R")
+#   source("Scripts/02_travel_time/OEV/FR_CH/01_clean_paris_gtfs.R")
 
 source("Scripts/00_setup.R")   # sets the project root, loads data.table, defines ensure_dir()
 
 # ---- Settings -----------------------------------------------------------
 IN_ZIP      <- "data/input/gtfs/fr.Paris.gtfs.zip"            # original IDFM feed (raw input)
-OUT_ZIP     <- "data/output/gtfs/fr.Paris.gtfs.clean.zip"     # cleaned feed; 02_... copies it into the r5r network folder
+OUT_ZIP     <- "data/output/gtfs/fr.Paris.gtfs.clean.zip"     # cleaned feed; 03_... copies it into the r5r network folder
 ensure_dir(dirname(OUT_ZIP))
 KEEP_BUSES  <- FALSE   # TRUE = keep all ~2,000 bus routes (much bigger network)
 DROP_SHAPES <- TRUE    # TRUE = leave out shapes.txt (travel times unaffected)

@@ -32,7 +32,7 @@
 # trip per tourist (DETAIL_TRIP).
 # (detailed_itineraries() gives the legs; it refuses to run while a feed in the
 # network contains a frequencies table, which is why the network uses the Swiss
-# feed fixed by 02_clean_CH_gtfs.R.)
+# feed fixed by 00_clean_CH_gtfs.R.)
 #
 # Run in a FRESH R session, after the build script:
 #   source("Scripts/02_travel_time/OEV/FR_CH/test/04_pt_r5r_ch_fr_route_sample.R")
@@ -441,7 +441,7 @@ if (WRITE_TRIP_DETAILS && any(!is.na(samp$pt_time_min))) {
       msg <- conditionMessage(it)
       if (grepl("frequencies", msg)) {
         log_msg("  detailed_itineraries() refuses to run because a feed in the network has a frequencies table -- legs skipped.")
-        log_msg("  Run 02_clean_CH_gtfs.R and rebuild the network with the fixed feed (BUILD_NETWORK <- TRUE in 03_...) to get legs; the trips file is still complete.")
+        log_msg("  Run 00_clean_CH_gtfs.R and rebuild the network with the fixed feed (BUILD_NETWORK <- TRUE in 03_...) to get legs; the trips file is still complete.")
         break
       }
       log_msg(sprintf("  [%s] detailed_itineraries() error: %s", id, msg))
