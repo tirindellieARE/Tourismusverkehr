@@ -350,3 +350,12 @@ oev_ch_fr:
     "Auvergne-Rhône-Alpes":    ["01", "03", "07", "15", "26", "38", "42", "43", "63", "69", "73", "74"]
     "Grand Est":               ["08", "10", "51", "52", "54", "55", "57", "67", "68", "88"]
     "Bourgogne-Franche-Comté": ["21", "25", "39", "58", "70", "71", "89", "90"]
+
+# ============================================================
+# OEV/DE_CH: PT routing of the German-origin trips
+# ============================================================
+oev_ch_de:
+  # Departure window per group of trips (03_pt_r5r_ch_de_route_all.R). The date and percentile are those of pt:.
+  route_all:
+    day:       {departure_time: "07:00:00", time_window_minutes: 180}   # n_nights == 0: 07:00-10:00
+    overnight: {departure_time: "07:00:00", time_window_minutes: 600}   # n_nights  > 0: 07:00-17:00
