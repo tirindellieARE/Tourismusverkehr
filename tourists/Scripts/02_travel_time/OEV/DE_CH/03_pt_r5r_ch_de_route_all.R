@@ -36,6 +36,10 @@
 #   STEP 7  Pairs with a new station only: steps 1-3 again.
 #   Left out: pairs still flagged, and pairs without a median or a fastest time.
 #
+# CHECKPOINTS  The routing takes hours, so partial results are saved in CHECKPOINT_DIR (R files, not csv). If the
+#   run is stopped or crashes, start the script again: it continues where it stopped. The checkpoints are only valid
+#   for the same trips, settings and network (otherwise they are discarded) and are deleted when the output is written.
+#
 # Run in a FRESH R session from the project root (several hours):
 #   source("Scripts/02_travel_time/OEV/DE_CH/03_pt_r5r_ch_de_route_all.R")
 # ============================================================
@@ -73,6 +77,7 @@ MAX_WALK_MIN   <- 240
 MAX_TRIP_MIN   <- 1000
 CHUNK_ORIGINS  <- 200                 # stations per matrix call
 MATRIX_THREADS <- 12                  # more threads run out of Java memory
+CHECKPOINT_DIR <- "data/output/pt_ch_de_checkpoint"   # partial results, deleted at the end
 
 # ---- Helpers: timetables, stops, places --------------------------------------
 # One table of a GTFS zip, all columns as text
@@ -145,6 +150,31 @@ pairs[, `:=`(dep_station = stations$name[nearest], from_lat = stations$lat[neare
              to_lat = dest_lat, to_lon = dest_long,
              arr_station = NA_character_, arr_station_lat = NA_real_, arr_station_lon = NA_real_)]
 
+# ---- Checkpoints ---------------------------------------------------------------
+# The checkpoints are valid only for these trips, settings and this network
+settings <- mget(c("WALK_CAP_MIN", "FLAG_EXTRA_MIN", "SCAN_STEP_MIN", "ITIN_LEAD_MIN", "MATCH_TOL_MIN", "STATION_SAME_M",
+                   "DE_BORDER_TOL_M", "STOP_NAME_M", "SNAP_MIN_M", "SNAP_RADIUS_M", "MAX_RIDES", "MAX_WALK_MIN", "MAX_TRIP_MIN"))
+state_file <- tempfile()
+saveRDS(list(as.data.frame(pairs), settings, cfg$pt, cfg$oev_ch_de, file.mtime(file.path(NET_DIR, "network.dat"))), state_file)
+fingerprint <- unname(tools::md5sum(state_file))
+dir.create(CHECKPOINT_DIR, showWarnings = FALSE, recursive = TRUE)
+fingerprint_file <- file.path(CHECKPOINT_DIR, "fingerprint.txt")
+if (!file.exists(fingerprint_file) || !identical(readLines(fingerprint_file), fingerprint)) {
+  unlink(list.files(CHECKPOINT_DIR, full.names = TRUE))   # other trips, settings or network: start from scratch
+  writeLines(fingerprint, fingerprint_file)
+}
+log_msg(sprintf("Checkpoints in %s: %d saved", CHECKPOINT_DIR, length(list.files(CHECKPOINT_DIR, pattern = "\\.rds$"))))
+
+# Runs `compute` only if there is no saved result under this name; otherwise reads the saved one.
+# (`compute` is evaluated only when needed.)
+checkpoint <- function(name, compute) {
+  file <- file.path(CHECKPOINT_DIR, paste0(name, ".rds"))
+  if (file.exists(file)) return(readRDS(file))
+  result <- compute
+  saveRDS(result, file)
+  result
+}
+
 # ---- Network ------------------------------------------------------------------
 r5r_core <- r5r::build_network(data_path = NET_DIR, verbose = FALSE)   # loads the built network
 
@@ -193,6 +223,17 @@ route_and_flag <- function(p, departure, window) {
   capped[routed] <- travel_times(p[routed], FASTEST_PCT, departure, window, max_walk = WALK_CAP_MIN)[[1]]
   p[, flag := routed & (is.na(capped) | capped - pt_time_fastest_min > FLAG_EXTRA_MIN)]
   p
+}
+
+# Steps 1-3 for all pairs of a group, in blocks of CHUNK_ORIGINS departure stations. Each block is saved when done.
+route_and_flag_in_blocks <- function(p, departure, window, group) {
+  station <- paste(p$from_lat, p$from_lon)
+  block   <- ceiling(match(station, unique(station)) / CHUNK_ORIGINS)
+  rbindlist(lapply(unique(block), function(b) {
+    result <- checkpoint(sprintf("%s_steps1-3_block%d", group, b), route_and_flag(p[which(block == b)], departure, window))
+    log_msg(sprintf("Steps 1-3: block %d of %d done", b, max(block)))
+    result
+  }))
 }
 
 # Step 4a: departure minute with the shortest trip, per pair (ties: the earliest)
@@ -255,7 +296,7 @@ route_group <- function(group) {
   log_msg(sprintf("=== %s: departures from %s during %d minutes", group, format(departure, "%H:%M"), window))
 
   # Steps 1-3
-  p <- route_and_flag(pairs[trip_group == group], departure, window)
+  p <- route_and_flag_in_blocks(pairs[trip_group == group], departure, window, group)
   flagged <- p[flag == TRUE]
   log_msg(sprintf("Steps 1-3: %d pairs, %d flagged", nrow(p), nrow(flagged)))
 
@@ -292,7 +333,7 @@ route_group <- function(group) {
   p[flag == FALSE & !is.na(pt_time_min) & !is.na(pt_time_fastest_min)]
 }
 
-results <- rbindlist(lapply(c("day", "overnight"), route_group))
+results <- rbindlist(lapply(c("day", "overnight"), function(group) checkpoint(paste0(group, "_done"), route_group(group))))
 
 # ---- Output: one row per survey trip -----------------------------------------
 out <- merge(trips, results[, .(pair, pt_time_min, pt_time_fastest_min, dep_station, dep_station_lat = from_lat,
@@ -300,4 +341,5 @@ out <- merge(trips, results[, .(pair, pt_time_min, pt_time_fastest_min, dep_stat
 out[, pair := NULL]
 setorder(out, orig_row_index)
 fwrite(out, OUT_CSV)
+unlink(CHECKPOINT_DIR, recursive = TRUE)   # the output is complete: the checkpoints are not needed any more
 log_msg(sprintf("Wrote %s: %d trips (%d left out: no reliable time)", basename(OUT_CSV), nrow(out), nrow(trips) - nrow(out)))

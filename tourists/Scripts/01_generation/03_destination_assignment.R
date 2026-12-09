@@ -1,5 +1,5 @@
 # ============================================================
-# 02_destination_assignment.R
+# 03_destination_assignment.R
 # Checks the survey destinations against GeoNames and moves canton / district / commune destinations to hotels.
 #
 # The survey geocoded each destination against a GeoNames dump (ID + lat/lon).
@@ -21,19 +21,19 @@
 #   (no place table or map is written; the log reports the checks).
 #
 # Input  : <csv_out>/agqpv_clean.csv                (cleaned survey, incl. dest_geonameid)
-#          <csv_in>/<geonames_dump>                   (GeoNames CH.txt, snapshot matching the survey)
+#          <csv_in>/geonames_CH_<date>/CH.txt         (GeoNames dump of the survey year, see geonames_snapshots.yml)
 #          <csv_out>/hesta_pasta_clean.csv            (hotels: coordinates LV95, arrivals, nights)
 #          <gpkg_in>/communes.gpkg                    (one polygon per commune, LV95)
 #          <gpkg_in>/districts_swissboundaries3d.gpkg (swissBOUNDARIES3D 2026-01, layer tlm_bezirksgebiet)
-#          Parameters: cfg$generation$geonames (dump, thresholds, hotels block) in Scripts/config.yml
+#          Parameters: cfg$generation$geonames (thresholds, hotels block) in Scripts/config.yml
 # Output : <csv_out>/agqpv_clean_destinations.csv     (agqpv_clean.csv, same rows, destination moved to a hotel;
 #                                                      original in dest_lat_orig / dest_long_orig, see dest_snap;
 #                                                      destination commune in dest_commune_nr / dest_commune / dest_canton)
-# Next script: 03_origin_assignment.R reads agqpv_clean_destinations.csv.
+# Next script: 04_origin_assignment.R reads agqpv_clean_destinations.csv.
 #
 # Join key to agqpv_clean.csv / agqpv.csv: dest_place, dest_lat, dest_long.
 #
-# Run from the project root:  source("Scripts/01_generation/02_destination_assignment.R")
+# Run from the project root:  source("Scripts/01_generation/03_destination_assignment.R")
 # ============================================================
 
 # ------------------------------------------------------------
@@ -64,18 +64,38 @@ pl <- sv[, .(n_obs = .N, weight = sum(weight, na.rm = TRUE)),
 # --- Read GeoNames dump ---------------------------------------------------------
 # The dump has 19 tab-separated columns without header; only the ones listed in `select` are read
 # (1 id, 2 name, 5/6 lat/lon, 7 feature class, 8 feature code, 9 country, 11 admin1 = canton, 12 admin2 = district).
-dump_file <- file.path(CSV_IN_DIR, gn$dump)
+source("Scripts/01_generation/geonames_paths.R")   # geonames_paths(): dump files of cfg$generation$survey_year
+dump_file <- geonames_paths()$ch
 if (!file.exists(dump_file)) stop("GeoNames dump not found: ", dump_file)
 gdump <- fread(dump_file, sep = "\t", quote = "", header = FALSE, encoding = "UTF-8",
                select = c(1, 2, 5, 6, 7, 8, 9, 11, 12),
                col.names = c("geonameid", "gn_name", "gn_lat", "gn_long", "gn_fclass", "gn_fcode",
                              "gn_country", "gn_adm1", "gn_adm2"),
                colClasses = list(character = 12))   # admin2 = district number, kept as text
-log_msg(sprintf("GeoNames dump: %d records (%s)", nrow(gdump), gn$dump))
+log_msg(sprintf("GeoNames dump: %d records (%s)", nrow(gdump), dump_file))
 
 # --- Match by ID ----------------------------------------------------------------
 # Left join: every survey place stays; those whose ID is not in the dump get NA in the gn_* columns.
 pl <- merge(pl, gdump, by = "geonameid", all.x = TRUE, sort = FALSE)
+
+# Check that this is the dump the survey was geocoded with: almost every survey row must find its ID in it.
+# A much lower share means a dump of another date (or country): see geonames_snapshots.yml and 02_find_geonames_dump.R.
+matched <- sum(pl$n_obs[!is.na(pl$gn_name)]) / sum(pl$n_obs)
+log_msg(sprintf("Destination ID found in the dump for %.1f%% of the survey rows", 100 * matched))
+if (matched < gn$min_match_share) {
+  stop(sprintf("Only %.1f%% of the survey rows are found in the GeoNames dump %s (minimum %.0f%%): wrong dump?",
+               100 * matched, dump_file, 100 * gn$min_match_share))
+}
+# Also the coordinates must agree: the survey point of a matched record lies within coord_tol_m of the dump point.
+# (An ID can exist in a dump of another date, but belong to a different place or to a moved point.)
+found    <- !is.na(pl$gn_name) & !is.na(pl$dest_lat) & !is.na(pl$dest_long)
+offset_m <- 111200 * sqrt((pl$dest_lat - pl$gn_lat)^2 + ((pl$dest_long - pl$gn_long) * cos(pl$gn_lat * pi / 180))^2)
+agree    <- sum(pl$n_obs[found & offset_m <= gn$coord_tol_m]) / sum(pl$n_obs[found])
+log_msg(sprintf("Survey coordinate within %d m of the dump coordinate for %.1f%% of the matched rows", gn$coord_tol_m, 100 * agree))
+if (agree < gn$min_coord_share) {
+  stop(sprintf("Only %.1f%% of the matched survey rows lie within %d m of the GeoNames dump %s (minimum %.0f%%): wrong dump?",
+               100 * agree, gn$coord_tol_m, dump_file, 100 * gn$min_coord_share))
+}
 
 # --- Drop destinations that are not in Switzerland ------------------------------
 # Not in Switzerland = GeoNames ID missing / not found in the CH dump, or country code != CH.
@@ -346,7 +366,7 @@ full[, dest_snap := fcase(!is.na(hotel_id) & grepl("airport record", alloc_rule)
                           default =                       paste0("unchanged: ", sub("^none: ", "", alloc_rule)))]
 full[!is.na(hotel_id), `:=`(dest_lat = hotel_lat, dest_long = hotel_long)]   # the new destination
 
-# Commune of the (new) destination, recorded here so that 04_commune_assignment.R only needs the origins:
+# Commune of the (new) destination, recorded here so that 05_commune_assignment.R only needs the origins:
 #   dest_commune_nr = BFS commune number (GDENR), dest_commune = commune name, dest_canton = canton abbreviation.
 # Trips moved to a hotel take the commune of the hotel; all other trips take the commune polygon that contains
 # their destination point (points up to snap_to_commune_m outside a polygon take the nearest commune; NA if farther,

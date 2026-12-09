@@ -1,6 +1,6 @@
 # ============================================================
-# 03_origin_assignment.R
-# Corrects the ORIGIN points of the survey trips (02_destination_assignment.R does the same for destinations).
+# 04_origin_assignment.R
+# Corrects the ORIGIN points of the survey trips (03_destination_assignment.R does the same for destinations).
 # The survey took its origin coordinate from a GeoNames record, and not every record is where the trip started.
 #   1. matches every origin to the GeoNames dump of its country by GeoNames ID and adds what the record is,
 #   2. summarises the records by unit (data frames in the R session, nothing saved),
@@ -9,8 +9,8 @@
 #   4. AREA RULE: a trip on a region / province / department / district record is moved to the main town of that
 #      area (capital or administrative seat, listed in config.yml).
 #
-# Input  : <csv_out>/agqpv_clean_destinations.csv      (from 02_destination_assignment.R)
-#          <csv_in>/<generation$origin_geonames$dumps>     (GeoNames country dumps, snapshot of 2013-05-06)
+# Input  : <csv_out>/agqpv_clean_destinations.csv      (from 03_destination_assignment.R)
+#          <csv_in>/geonames_foreign_<date>/{DE,FR,IT,AT}.txt   (GeoNames country dumps of the survey year, see geonames_snapshots.yml)
 #          <csv_in>/<generation$origin_airports$file>      (OurAirports list)
 # Output : <csv_out>/agqpv_clean_origins.csv           (same trips and rows as the input)
 #   changed : origin_lat, origin_long (airport and area trips moved to a town)
@@ -24,9 +24,9 @@
 #     origin_units_residence  trips per unit x residence country   (same)
 #     origin_airports         trips per airport record and survey name: scheduled flights, action, distance moved
 #     origin_areas            trips per region / province record: main town and distance moved
-# Next script: 04_commune_assignment.R reads agqpv_clean_origins.csv.
+# Next script: 05_commune_assignment.R reads agqpv_clean_origins.csv.
 #
-# Run from the project root:  source("Scripts/01_generation/03_origin_assignment.R")
+# Run from the project root:  source("Scripts/01_generation/04_origin_assignment.R")
 # ============================================================
 
 source("Scripts/00_setup.R")
@@ -47,7 +47,8 @@ log_msg(sprintf("Read %d trips from %s", nrow(agqpv), gen$out$agqpv_clean_destin
 # ------------------------------------------------------------
 # The dumps have 19 tab-separated columns without header; read: 1 id, 2 name, 3 ascii name, 4 alternate names,
 # 5/6 lat/lon, 7 feature class, 8 feature code, 9 country, 15 population.
-dumps <- file.path(CSV_IN_DIR, unlist(gen$origin_geonames$dumps))
+source("Scripts/01_generation/geonames_paths.R")   # geonames_paths(): dump files of cfg$generation$survey_year
+dumps <- geonames_paths()$foreign
 if (!all(file.exists(dumps))) stop("GeoNames dump(s) not found: ", paste(dumps[!file.exists(dumps)], collapse = ", "))
 gn <- rbindlist(lapply(dumps, fread, sep = "\t", quote = "", header = FALSE, encoding = "UTF-8",
                        select = c(1:9, 15),
@@ -56,6 +57,24 @@ gn <- rbindlist(lapply(dumps, fread, sep = "\t", quote = "", header = FALSE, enc
 hit <- match(agqpv$origin_geonameid, gn$id)
 agqpv[, `:=`(origin_gn_name = gn$name[hit], origin_gn_fcode = gn$fcode[hit])]
 log_msg(sprintf("Origin ID found in the dumps for %d of %d trips", sum(!is.na(hit)), nrow(agqpv)))
+
+# Check that these are the dumps the survey was geocoded with: almost every trip must find its ID in them.
+# A much lower share means dumps of another date: see geonames_snapshots.yml and 02_find_geonames_dump.R.
+matched <- mean(!is.na(hit))
+if (matched < gen$origin_geonames$min_match_share) {
+  stop(sprintf("Only %.1f%% of the origin IDs are found in the GeoNames dumps (minimum %.0f%%): wrong dumps?",
+               100 * matched, 100 * gen$origin_geonames$min_match_share))
+}
+# Also the coordinates must agree: the survey point of a matched trip lies within coord_tol_m of the dump point.
+found <- !is.na(hit) & !is.na(agqpv$origin_lat) & !is.na(agqpv$origin_long)
+off_m <- 1000 * dist_km(gn$lat[hit], gn$lon[hit], agqpv$origin_lat, agqpv$origin_long)
+agree <- mean(off_m[found] <= gen$origin_geonames$coord_tol_m)
+log_msg(sprintf("Survey coordinate within %d m of the dump coordinate for %.1f%% of the matched trips",
+                gen$origin_geonames$coord_tol_m, 100 * agree))
+if (agree < gen$origin_geonames$min_coord_share) {
+  stop(sprintf("Only %.1f%% of the matched origins lie within %d m of the GeoNames dumps (minimum %.0f%%): wrong dumps?",
+               100 * agree, gen$origin_geonames$coord_tol_m, 100 * gen$origin_geonames$min_coord_share))
+}
 
 # ------------------------------------------------------------
 # 3. Trips per unit

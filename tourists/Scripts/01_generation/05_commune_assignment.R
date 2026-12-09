@@ -1,5 +1,5 @@
 # ============================================================
-# 04_commune_assignment.R
+# 05_commune_assignment.R
 # Assigns every trip (point-in-polygon; ORIGIN falls back to the nearest foreign commune within
 # lau$snap_to_commune_m unless the origin lies inside Switzerland; DESTINATION zone has no fallback)
 #   - DESTINATION -> Swiss zone/commune     (zones_communes.gpkg)
@@ -9,7 +9,7 @@
 #   - drops trips whose origin is not inside a foreign commune
 # A final check stops the script if any remaining origin/destination is unassigned.
 #
-# Input  : <csv_out>/agqpv_clean_origins.csv         (from 03_origin_assignment.R: the trips with the destination
+# Input  : <csv_out>/agqpv_clean_origins.csv         (from 04_origin_assignment.R: the trips with the destination
 #                                                     drawn to a hotel where possible and the origin checked)
 #          <gpkg_in>/zones_communes.gpkg
 #          <gpkg_in>/LAU_RG_01M_<year>_4326.gpkg    (downloaded if missing)
@@ -18,9 +18,9 @@
 #     destination_zone, dest_zone_topology, dest_zone_country   (zone of the destination point)
 #     origin_commune, origin_commune_name, origin_commune_country
 #   The destination COMMUNE (dest_commune_nr, dest_commune, dest_canton) is NOT assigned here: it comes from
-#   02_destination_assignment.R with the input file. This script finds the origin commune (and the destination zone).
+#   03_destination_assignment.R with the input file. This script finds the origin commune (and the destination zone).
 #
-# Run from the project root:  source("Scripts/01_generation/04_commune_assignment.R")
+# Run from the project root:  source("Scripts/01_generation/05_commune_assignment.R")
 # ============================================================
 
 source("Scripts/00_setup.R")
@@ -54,7 +54,7 @@ zone_attr <- unique(as.data.table(st_drop_geometry(zones_sf)[, c("NO", "GDENAME"
 zone_attr[, NO := as.character(NO)]   # assign_points() returns ids as character
 
 # Destination: only the model ZONE is assigned here (needed by the travel-time scripts). The destination COMMUNE
-# (dest_commune_nr, dest_commune, dest_canton) is already in the input file, assigned by 02_destination_assignment.R.
+# (dest_commune_nr, dest_commune, dest_canton) is already in the input file, assigned by 03_destination_assignment.R.
 agqpv[, destination_zone := as.vector(assign_points(dest_long, dest_lat, zones_sf, "NO"))]
 agqpv[zone_attr, on = c(destination_zone = "NO"),
       `:=`(dest_zone_topology = i.STALAN2020, dest_zone_country = i.MAKROBEZ_STAAT)]

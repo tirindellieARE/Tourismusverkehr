@@ -21,6 +21,7 @@ generation:
   # --- 01_agqpv_clean.R ---
   survey_csv:      "Finale_Auswertungsdatenbank_AGQPV2015_V2.csv"  # in paths$csv_in
   survey_encoding: "Latin-1"
+  survey_year:     2015   # year of the survey: decides which GeoNames dump is used (see 02_find_geonames_dump.R)
 
   # Raw-survey filters (AGQPV codes)
   filter:
@@ -29,9 +30,18 @@ generation:
     dest_country_code:     1      # ZIELORTLAND == this (destination in Switzerland)
     trip_purpose:          5      # FAHRTZWECK == this (leisure)
 
-  # --- 02_destination_assignment.R ---
+  # --- 02_find_geonames_dump.R, 03_destination_assignment.R, 04_origin_assignment.R ---
+  # The GeoNames dump is the snapshot of survey_year in geonames_snapshots.yml (the Swiss one for the destinations,
+  # the foreign ones for the origins); 02_find_geonames_dump.R adds a year that is not in that file yet.
+  geonames_search:                # settings of 02_find_geonames_dump.R
+    years_back: 4                 # looks for dumps from the survey year back to this many years earlier
+    tolerance_days: 30            # the foreign dumps of a candidate may be saved this many days from the Swiss one
+    max_candidates: 16            # at most this many dates are downloaded and tested (spread over the period)
+  # --- 03_destination_assignment.R ---
   geonames:
-    dump:    "geonames_CH_20130506/CH.txt"   # in paths$csv_in; snapshot the survey was geocoded with
+    min_match_share: 0.95   # stop if fewer survey rows than this find their ID in the dump (wrong snapshot?)
+    coord_tol_m: 100        # the survey point of a matched record must be within this distance of the dump point ...
+    min_coord_share: 0.95   # ... for at least this share of the matched rows, else stop
     country: "CH"     # keep only destinations whose GeoNames record has this country code
     communes_gpkg: "communes.gpkg"   # commune polygons (one per commune), in paths$gpkg_in
     snap_to_commune_m: 150   # point outside every commune polygon (lake shore) -> nearest commune if within this distance
@@ -53,13 +63,12 @@ generation:
       small_share:     0.01     # communes below this share of the unit's arrivals are pooled onto the biggest hotel of the biggest of them
       seed:            2015     # random seed of the hotel draw (reproducible)
 
-  # --- 03_origin_assignment.R ---
+  # --- 04_origin_assignment.R ---
   origin_geonames:
-    dumps:   # in paths$csv_in; same snapshot date as the CH dump above
-      - "geonames_foreign_20130506/DE.txt"
-      - "geonames_foreign_20130506/FR.txt"
-      - "geonames_foreign_20130506/IT.txt"
-      - "geonames_foreign_20130506/AT.txt"
+    min_match_share: 0.95   # stop if fewer trips than this find their ID in the dumps (wrong snapshot?)
+    coord_tol_m: 100        # the survey point of a matched trip must be within this distance of the dump point ...
+    min_coord_share: 0.95   # ... for at least this share of the matched trips, else stop
+    countries: ["DE", "FR", "IT", "AT"]   # one dump per country, in the snapshot of the survey year (geonames_snapshots.yml)
   origin_airports:   # origins on a GeoNames airport record (feature code AIRP)
     file: "ourairports_20261207/airports.csv"   # in paths$csv_in; only reported (scheduled flights), not used by the rule
     match_km: 6                  # airport list entry within this distance (scheduled one preferred)
@@ -176,7 +185,7 @@ generation:
       "3172391": "Napoli"              # Provincia di Napoli
       "3171172": "Pesaro"              # Pesaro e Urbino
 
-  # --- 04_commune_assignment.R ---
+  # --- 05_commune_assignment.R ---
   zones_gpkg: "zones_communes.gpkg"   # Swiss zones/communes, in paths$gpkg_in
   lau:                                # foreign municipalities (Eurostat GISCO LAU)
     year: 2024
@@ -188,16 +197,16 @@ generation:
   # --- Output file names (in paths$csv_out) ---
   out:
     agqpv_clean: "agqpv_clean.csv"   # output of 01
-    agqpv_clean_destinations: "agqpv_clean_destinations.csv"   # output of 02_destination_assignment: agqpv_clean with destinations drawn to hotels
-    agqpv_clean_origins: "agqpv_clean_origins.csv"   # output of 03_origin_assignment
-    agqpv:       "agqpv.csv"         # output of 04_commune_assignment; input to 02_travel_time
+    agqpv_clean_destinations: "agqpv_clean_destinations.csv"   # output of 03_destination_assignment: agqpv_clean with destinations drawn to hotels
+    agqpv_clean_origins: "agqpv_clean_origins.csv"   # output of 04_origin_assignment
+    agqpv:       "agqpv.csv"         # output of 05_commune_assignment; input to 02_travel_time
 
 # ============================================================
 # 02_travel_time
 # ============================================================
 
 # --- Input data ---
-input_csv: "data/output/csv/agqpv.csv"    # output of 01_generation/04_commune_assignment.R (UTF-8)
+input_csv: "data/output/csv/agqpv.csv"    # output of 01_generation/05_commune_assignment.R (UTF-8)
 input_encoding: "UTF-8"
 
 # --- Column names in the input CSV (edit if your headers differ) ---
@@ -356,6 +365,18 @@ oev_ch_fr:
 # ============================================================
 oev_ch_de:
   # Departure window per group of trips (03_pt_r5r_ch_de_route_all.R). The date and percentile are those of pt:.
+  route_all:
+    day:       {departure_time: "07:00:00", time_window_minutes: 180}   # n_nights == 0: 07:00-10:00
+    overnight: {departure_time: "07:00:00", time_window_minutes: 600}   # n_nights  > 0: 07:00-17:00
+
+# ============================================================
+# OEV/IT_CH: PT routing of the Italian-origin trips
+# ============================================================
+oev_ch_it:
+  # All of Italy would be over R5's area limit (975,000 km^2): only origins at or north of this latitude are routed
+  # (both in 01_pt_r5r_ch_it_build_network.R and in 02_pt_r5r_ch_it_route_all.R).
+  min_origin_lat: 41.0
+  # Departure window per group of trips (02_pt_r5r_ch_it_route_all.R). The date and percentile are those of pt:.
   route_all:
     day:       {departure_time: "07:00:00", time_window_minutes: 180}   # n_nights == 0: 07:00-10:00
     overnight: {departure_time: "07:00:00", time_window_minutes: 600}   # n_nights  > 0: 07:00-17:00

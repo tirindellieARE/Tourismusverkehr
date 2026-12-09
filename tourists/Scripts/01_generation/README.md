@@ -27,10 +27,23 @@ raw survey -> 01 -> agqpv_clean.csv -> 02 -> agqpv_clean_destinations.csv -> 03 
 
 4. Add the border mode label.
 
-## 02_destination_assignment.R: fix and re-assign the destinations
+## 02_find_geonames_dump.R: find the GeoNames dump of the survey (start by hand, once per survey)
 | | |
 |---|---|
-| **Input** | • `agqpv_clean.csv`<br>• `geonames_CH_20130506/CH.txt` (GeoNames dump, the snapshot the survey was geocoded with)<br>• `hesta_pasta_clean.csv` (hotels: LV95 coordinates, arrivals, nights)<br>• `communes.gpkg`<br>• `districts_swissboundaries3d.gpkg` (swissBOUNDARIES3D 2026-01) |
+| **Input** | • `agqpv_clean.csv`<br>• `survey_year` in `config.yml`<br>• web archive (web.archive.org), only for a new year |
+| **Output** | • `geonames_snapshots.yml` (one more line: survey year → dump date)<br>• `geonames_CH_<date>/` and `geonames_foreign_<date>/` in `data/input/csv` |
+
+**Why.** The survey stored GeoNames IDs and coordinates, and GeoNames only publishes its current dump. Scripts 03 and 04 need the dump of the survey's date.
+
+1. If the survey year is already in `geonames_snapshots.yml` (2015 → 2013-05-06), the script says so and stops.
+2. Otherwise it looks in the web archive for copies of the Swiss, German, French, Italian and Austrian dumps, from the survey year back four years (`geonames_search` in `config.yml`).
+3. It downloads each candidate date and tests it on the survey: at least 95% of the IDs found, and at least 95% of the matched points within 100 m, for destinations and origins.
+4. The passing candidate with the best coordinate agreement is kept and recorded in `geonames_snapshots.yml`; the other downloads are deleted. If none passes, nothing is changed.
+
+## 03_destination_assignment.R: fix and re-assign the destinations
+| | |
+|---|---|
+| **Input** | • `agqpv_clean.csv`<br>• `geonames_CH_<date>/CH.txt` (GeoNames dump of the survey year, see `geonames_snapshots.yml`)<br>• `hesta_pasta_clean.csv` (hotels: LV95 coordinates, arrivals, nights)<br>• `communes.gpkg`<br>• `districts_swissboundaries3d.gpkg` (swissBOUNDARIES3D 2026-01) |
 | **Output** | • `agqpv_clean_destinations.csv` (same trips as `agqpv_clean.csv`, new destination) |
 
 **Why.** Many survey destinations are not a real place: the survey geocoded them to a GeoNames record of
@@ -76,7 +89,7 @@ in the lake).
 hotel for an airport record / unchanged and why), `dest_commune_nr`, `dest_commune`, `dest_canton`. Trips that are not on an ADM record
 (towns, villages, named airports) are unchanged.
 
-## 03_origin_assignment.R: check and correct the origins
+## 04_origin_assignment.R: check and correct the origins
 | | |
 |---|---|
 | **Input** | • `agqpv_clean_destinations.csv`<br>• `geonames_foreign_20130506/{DE,FR,IT,AT}.txt` (GeoNames dumps)<br>• `ourairports_20261207/airports.csv` (airport list) |
@@ -112,7 +125,7 @@ province is just somewhere inside the area, and some town names are attached to 
 `https://davidmegginson.github.io/ourairports-data/airports.csv` (https://ourairports.com; volunteer-maintained,
 public domain; situation at the download date, not 2015). Only used to report scheduled flights, not by the rule.
 
-## 04_commune_assignment.R: zones, origin commune, filters
+## 05_commune_assignment.R: zones, origin commune, filters
 | | |
 |---|---|
 | **Input** | • `agqpv_clean_origins.csv`<br>• `zones_communes.gpkg` (Swiss model zones)<br>• `LAU_RG_01M_2024_4326.gpkg` (foreign municipalities, downloaded if missing) |

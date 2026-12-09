@@ -1,0 +1,6 @@
+# GeoNames snapshot (dump date) that the survey of each year was geocoded with.
+# Written by 02_find_geonames_dump.R for new years; the 2015 entry was made by hand.
+# The date names the folders geonames_CH_<date>/ and geonames_foreign_<date>/ in data/input/csv.
+'2015':
+  date: '20130506'
+  note: older than the survey (the snapshot the survey was geocoded with)
