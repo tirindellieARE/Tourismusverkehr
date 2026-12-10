@@ -16,8 +16,8 @@
 #           dep_station(_lat/lon) station where the PT trip starts
 #           arr_station(_lat/lon) station where the PT trip ends; empty = the time runs to the destination itself
 #
-#         The times do NOT include getting from the origin to dep_station, nor from arr_station to the
-#         destination: route these two parts separately.
+#         The times do NOT include getting from the origin to dep_station (always), nor, only if arr_station is
+#         filled, from arr_station to the destination: route these parts separately.
 #         Trips without a reliable time are not in the file (see "Left out" below).
 #
 #         data/output/csv/pt_ch_fr_itineraries.csv   to inspect step 4: the legs of the itinerary of every flagged pair
