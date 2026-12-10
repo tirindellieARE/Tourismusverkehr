@@ -82,11 +82,6 @@ Run `01` → `02` → `03_estimate_logsum_Ausland_CH.R` → `04_destination_choi
 - **Note**: the CH filter uses `MAKROBEZ_STAAT`, not canton code (`KTKZ`) — `KTKZ` is `NA` for 7 genuine CH zones in addition to the Ausland/LI zones, so it would wrongly exclude those 7. An earlier version of this script used `KTKZ`, which was a harmless no-op against the original CH-only `zones_communes.gpkg` but became a latent bug once that file was updated to also include Ausland/LI zones.
 - **Note**: consumed by `04_destination_choice_amr.R`, a separate script from `04_destination_choice.R` (see below) — the zone-level framework itself was not modified to use regions.
 
-### `compute_zone_shares.R`
-- **Reads**: `data/output/zone_to_amr101.csv`
-- **Writes**: `data/output/zone_prob_given_region.csv` -- `npvm_id`, `BAE2018`, `BAE2018_fr`, `population`, `region_population`, `zone_share`
-- **Does**: computes P(zone | region) for every zone, as its share of its AMR region's total resident population (`zone_share = population_zone / region_population`) -- a proxy for the probability a specific zone is the destination, given that its region was already chosen. Intended to disaggregate a region-level destination choice probability from `04_destination_choice_amr.R` back down to individual zones: `P(zone) = P(region) * P(zone | region)`. Zones with zero population get `zone_share = 0`; shares sum to 1 within every region (checked with `stopifnot`).
-
 ### `04_destination_choice_amr.R`
 - **Reads**: `data/output/agqpv.csv`, `data/output/zone_to_amr101.csv`, `data/output/amr101_population.csv`, `data/output/erreichbarkeit_amr101.csv`, `data/output/tt_full_logsum_amr101.fst` / `_tagesreise.fst` / `_reisemitue.fst` (all built by `aggregate_regions.R`)
 - **Writes**: `results_output/destination_mnl_amr_tagesreise_vs_reisemitue_pop_erreichbarkeit.csv`, plus Apollo's own per-model `results_output/<modelName>_iterations.csv`, `_output.txt`, `_estimates.csv`, `.rds`
@@ -133,10 +128,11 @@ Run `01` → `02` → `03_estimate_logsum_Ausland_CH.R` → `04_destination_choi
 | `old/tmp_read_benzoni.R` | `tmp_benzoni_paper.pdf` (local, still at `tourists/` root — not moved) | — (console only) | Extracts and prints text from the Benzoni paper PDF (`pdftools`) |
 | `old/tmp_readpdf.R` | `../activity_simulation/Scherr_et_al2020.pdf` (**outside this project folder**) | — (console only) | Extracts and prints text from an unrelated PDF (`pdftools`) |
 | `old/tmp_summary.R` | `results_output/bootstrap_results.csv` | — (console only) | Prints mean/SD/min/median/max across bootstrap samples |
+| `old/compute_zone_shares.R` | `data/output/zone_to_amr101.csv` (built by `aggregate_regions.R`; that file does not exist at the moment) | `data/output/zone_prob_given_region.csv` | Computed P(zone | region), each zone's share of its AMR region's resident population, to spread a region-level destination probability down to zones. Moved from `Scripts/` on 2026-12-10: not used by the current pipeline, its input is missing and nothing reads its output |
 
 **Note**: `results_output/nalts_results.csv` (read by `old/tmp_compare.R`, `old/tmp_nalts_summary.R`) is a different file from `results_output/nalts_n10000_results.csv` — it predates `run_nalts.R`'s current dynamic `nalts_n<N_AGENTS>_results.csv` naming and won't be regenerated under that exact name by the script as it stands today. It still exists on disk from an earlier run.
 
-**⚠ Working directory**: all 21 scripts in `old/` use paths like `"data/output/agqpv.csv"` and `"results_output/..."` relative to `tourists/`, not to `old/`. Since they now live one level deeper, they must still be run (or sourced) with `tourists/` as the working directory — e.g. `Rscript old/run_nalts.R` from within `tourists/`, not from within `tourists/old/`. Running them with `old/` as the working directory will fail to find their inputs.
+**⚠ Working directory**: all 22 scripts in `old/` use paths like `"data/output/agqpv.csv"` and `"results_output/..."` relative to `tourists/`, not to `old/`. Since they now live one level deeper, they must still be run (or sourced) with `tourists/` as the working directory — e.g. `Rscript old/run_nalts.R` from within `tourists/`, not from within `tourists/old/`. Running them with `old/` as the working directory will fail to find their inputs.
 
 ---
 

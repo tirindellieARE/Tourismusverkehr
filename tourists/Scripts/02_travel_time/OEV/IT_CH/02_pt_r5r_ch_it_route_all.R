@@ -8,7 +8,7 @@
 #         data/r5_rail_ch_it/            network and the GTFS timetables in it
 #
 # OUTPUT  data/output/csv/pt_ch_it_times.csv   one row per routed survey trip:
-#           orig_row_index        row of agqpv.csv, counted from 0 (same key as the car routing, MIV/01_filter.R)
+#           orig_row_index        row of agqpv.csv, counted from 0 (same key as the car routing, MIV/02_car_osrm.R)
 #           trip_group            "day" (n_nights == 0) or "overnight"
 #           origin_lat/long       trip origin (as in agqpv.csv)
 #           dest_lat/long         trip destination (as in agqpv.csv)
@@ -21,8 +21,13 @@
 #         destination: route these two parts separately.
 #         Trips without a reliable time are not in the file (see "Left out" below).
 #
+#         data/output/csv/pt_ch_it_itineraries.csv   to inspect step 4: the legs of the itinerary of every flagged pair
+#           one row per leg: pair, trip_group, origin/dest coordinates, dep_station (before steps 5-6), segment,
+#           mode, minutes (of the leg), total_minutes (of the itinerary), start/end of the leg, matrix_minutes
+#           (step 1 median), matrix_departure (departure minute of the itinerary), agrees_with_matrix (used)
+#
 # HOW A TRIP IS ROUTED
-#   Start: the rail station nearest to the origin. Trips with the same origin, destination and group are routed once.
+#   Start: the rail station nearest to the origin (a Swiss station only within CH_STATION_MAX_KM of it). Trips with the same origin, destination and group are routed once.
 #   Day and overnight trips have their own departure window (config.yml: oev_ch_it$route_all).
 #
 #   STEP 1  Travel time matrix, station -> destination: median and fastest time.
@@ -31,7 +36,7 @@
 #           or have no route.
 #   STEP 4  Itinerary (the legs) of each flagged pair, for its fastest departure. It is used only if its total time
 #           agrees with the matrix within MATCH_TOL_MIN.
-#   STEP 5  First leg is a long walk to another stop -> that stop becomes the departure station, if it is in Italy.
+#   STEP 5  First leg is a long walk to another stop -> that stop becomes the departure station, if it is in Italy (or in Switzerland, within CH_STATION_MAX_KM of the origin).
 #   STEP 6  Last leg is a long walk -> the stop where this walk begins becomes the arrival station.
 #   STEP 7  Pairs with a new station only: steps 1-3 again.
 #   Left out: pairs still flagged, and pairs without a median or a fastest time.
@@ -52,6 +57,7 @@ library(r5r)
 # ---- Settings ---------------------------------------------------------------
 NET_DIR    <- "data/r5_rail_ch_it"
 OUT_CSV    <- file.path(CSV_DIR, "pt_ch_it_times.csv")
+ITIN_CSV   <- file.path(CSV_DIR, "pt_ch_it_itineraries.csv")      # itineraries of the flagged pairs, for inspection
 LAU_GPKG   <- "data/input/gpkg/LAU_RG_01M_2024_4326.gpkg"          # commune borders (Italy / Switzerland)
 RAIL_FEEDS <- c("data/output/gtfs/ch.freqfixed.gtfs.zip", "data/input/gtfs/it.gtfs.zip")   # for the station list
 RAIL_TYPES <- as.character(c(2, 100:117))                          # GTFS route_type codes for rail
@@ -63,6 +69,7 @@ SCAN_STEP_MIN   <- 5      # step 4: departures tried to find the fastest one
 ITIN_LEAD_MIN   <- 1      # step 4: the itinerary leaves this much earlier, as it first has to walk to the platform
 MATCH_TOL_MIN   <- 5      # step 4
 STATION_SAME_M  <- 30     # step 5: a walk ending this close to the station did not go to another stop
+CH_STATION_MAX_KM <- 10   # departure station: a Swiss station is only allowed within this distance of the origin
 IT_BORDER_TOL_M <- 500    # step 5: a stop just outside the commune borders (lake pier) still counts as Italian
 STOP_NAME_M     <- 150    # steps 5, 6: a walk end takes the name of a stop within this distance
 SNAP_MIN_M      <- 200    # destinations further than this from any street are moved onto the nearest one
@@ -147,6 +154,21 @@ log_msg(sprintf("Trips from Italy: %d (%d unique pairs)", nrow(trips), nrow(pair
 # In the pairs table, from_lat/lon and to_lat/lon are the two points that get routed.
 stations <- rbindlist(lapply(RAIL_FEEDS, rail_stops_of))
 nearest  <- sf::st_nearest_feature(as_points(pairs$origin_long, pairs$origin_lat), as_points(stations$lon, stations$lat))
+# A station in Switzerland is only allowed within CH_STATION_MAX_KM of the origin (border towns); further away,
+# the nearest station outside Switzerland is used instead.
+ch_area <- sf::st_union(sf::st_transform(sf::st_read(LAU_GPKG, quiet = TRUE, query = sprintf(
+  "SELECT geom FROM \"%s\" WHERE CNTR_CODE = 'CH'", sf::st_layers(LAU_GPKG)$name[1])), 3035))
+in_switzerland <- function(lon, lat) lengths(sf::st_intersects(sf::st_transform(as_points(lon, lat), 3035), ch_area)) > 0
+station_in_ch <- in_switzerland(stations$lon, stations$lat)
+swiss_too_far <- station_in_ch[nearest] &
+  distance_m(pairs$origin_long, pairs$origin_lat, stations$lon[nearest], stations$lat[nearest]) > CH_STATION_MAX_KM * 1000
+if (any(swiss_too_far)) {
+  not_ch <- which(!station_in_ch)
+  nearest[swiss_too_far] <- not_ch[sf::st_nearest_feature(as_points(pairs$origin_long[swiss_too_far], pairs$origin_lat[swiss_too_far]),
+                                                           as_points(stations$lon[not_ch], stations$lat[not_ch]))]
+}
+log_msg(sprintf("Swiss departure station more than %d km away replaced by the nearest station outside Switzerland: %d pairs",
+                CH_STATION_MAX_KM, sum(swiss_too_far)))
 pairs[, `:=`(dep_station = stations$name[nearest], from_lat = stations$lat[nearest], from_lon = stations$lon[nearest],
              to_lat = dest_lat, to_lon = dest_long,
              arr_station = NA_character_, arr_station_lat = NA_real_, arr_station_lon = NA_real_)]
@@ -308,13 +330,19 @@ route_group <- function(group) {
   legs <- itineraries(flagged[match(best$pair, pair)], best$dep - ITIN_LEAD_MIN * 60)
   check <- legs[, .(itinerary = max(total_minutes), rides = sum(mode != "WALK")), by = pair][best, on = "pair"]
   usable <- check[rides > 0 & abs(round(itinerary - minutes, 1)) <= MATCH_TOL_MIN, pair]
+  # The legs with the pair's data, kept to be saved (attribute "legs" of the result)
+  legs_out <- merge(flagged[, .(pair, trip_group, origin_lat, origin_long, dest_lat, dest_long, dep_station)],
+                    merge(legs, check[, .(pair, matrix_minutes = minutes, matrix_departure = dep,
+                                          agrees_with_matrix = pair %in% usable)], by = "pair"), by = "pair")
   log_msg(sprintf("Step 4: %d itineraries agree with the matrix", length(usable)))
 
-  # Step 5: new departure station = end of a long first walk, if elsewhere and in Italy
+  # Step 5: new departure station = end of a long first walk, if elsewhere and in Italy (or in nearby Switzerland)
   walk_in <- legs[pair %in% usable, .SD[1], by = pair][mode == "WALK" & minutes > WALK_CAP_MIN]
   walk_in <- walk_in[p, on = "pair", nomatch = NULL]   # adds the current station (from_lat/lon)
   walk_in <- walk_in[distance_m(end_lon, end_lat, from_lon, from_lat) > STATION_SAME_M]
-  walk_in <- walk_in[in_italy(end_lon, end_lat)]
+  # in Italy, or at a Swiss station within CH_STATION_MAX_KM of the origin (as for the first station choice)
+  walk_in <- walk_in[in_italy(end_lon, end_lat) | (in_switzerland(end_lon, end_lat) &
+                       distance_m(end_lon, end_lat, origin_long, origin_lat) <= CH_STATION_MAX_KM * 1000)]
   walk_in[, station := stop_name_at(end_lon, end_lat)]
   p[walk_in, on = "pair", `:=`(dep_station = i.station, from_lat = i.end_lat, from_lon = i.end_lon)]
 
@@ -331,10 +359,14 @@ route_group <- function(group) {
                   nrow(walk_in), nrow(walk_out), sum(p$flag)))
 
   # Keep the pairs with a reliable time
-  p[flag == FALSE & !is.na(pt_time_min) & !is.na(pt_time_fastest_min)]
+  kept <- p[flag == FALSE & !is.na(pt_time_min) & !is.na(pt_time_fastest_min)]
+  attr(kept, "legs") <- legs_out
+  kept
 }
 
-results <- rbindlist(lapply(c("day", "overnight"), function(group) checkpoint(paste0(group, "_done"), route_group(group))))
+by_group <- lapply(c("day", "overnight"), function(group) checkpoint(paste0(group, "_done"), route_group(group)))
+results  <- rbindlist(by_group)
+itineraries_out <- rbindlist(lapply(by_group, attr, "legs"))   # legs of the flagged pairs (step 4)
 
 # ---- Output: one row per survey trip -----------------------------------------
 out <- merge(trips, results[, .(pair, pt_time_min, pt_time_fastest_min, dep_station, dep_station_lat = from_lat,
@@ -342,5 +374,7 @@ out <- merge(trips, results[, .(pair, pt_time_min, pt_time_fastest_min, dep_stat
 out[, pair := NULL]
 setorder(out, orig_row_index)
 fwrite(out, OUT_CSV)
+fwrite(itineraries_out, ITIN_CSV)
+log_msg(sprintf("Wrote %s: %d legs of %d flagged pairs", basename(ITIN_CSV), nrow(itineraries_out), uniqueN(itineraries_out$pair)))
 unlink(CHECKPOINT_DIR, recursive = TRUE)   # the output is complete: the checkpoints are not needed any more
 log_msg(sprintf("Wrote %s: %d trips (%d left out: no reliable time)", basename(OUT_CSV), nrow(out), nrow(trips) - nrow(out)))

@@ -10,89 +10,179 @@ mode-choice model.
 
 ```
 Scripts/02_travel_time/
-├─ config.yml                       # ALL paths and parameters — edit here
-├─ 00_setup.R                       # packages, config, helpers (source first, always)
-├─ 01_filter.R                      # unique origin→destination pairs (agqpv trips only)
-├─ 02_download.R                    # OSM merge/clip + GTFS download
-├─ 03_car_osrm.R                    # car times via local OSRM -- agqpv pairs AND every
-│                                    #   ausland origin → every CH zone centroid (two
-│                                    #   datasets, one script: they share all their setup)
-├─ 04_pt_r5r.R                      # PT times via r5r (off-peak), agqpv pairs only -- tiled,
-│                                    #   all 5 countries; abandoned as too slow (~60h), see
-│                                    #   routing_readme.md
-├─ 04_pt_google.R                   # PT times via Google Routes API (alternative to 04_pt_r5r.R)
-├─ 05_join.R                        # merge agqpv car/PT times back to every row → model_input.csv
-├─ 06_build_tt_lookups.R            # CH-CH / ausland-CH / agqpv times from the OMX demand-model
-│                                    #   matrices (a different, older data source -- see its own header)
-├─ transitous_test.R                # validation: full itineraries from the public Transitous/
-│                                    #   MOTIS API, for sanity-checking PT routing quality
-└─ pt_r5r_rail_ch_it.R, pt_r5r_rail_ch_fr*.R   # EXPERIMENTAL: single-country-pair, rail-only r5r
-                                     #   networks (CH+North-Italy, CH+near-CH-France) tested on
-                                     #   100-tourist samples each. Not part of the numbered
-                                     #   pipeline yet -- see routing_readme.md for the full
-                                     #   writeup (bbox splits, GTFS gaps found, an r5r bug found
-                                     #   and worked around, and the final failure-cause diagnosis)
-data/input/                         # put agqpv.csv and zones_communes.gpkg here
-data/osm/  data/gtfs/  data/r5/     # created by scripts
-data/output/                        # all outputs
+├─ MIV/                             # car
+│   ├─ 01_download.R                #   OSM extracts: merge and clip for the OSRM server
+│   └─ 02_car_osrm.R                #   car times via local OSRM, one row per trip of agqpv.csv
+├─ OEV/                             # public transport with r5r, one network per country (see below)
+│   ├─ 00_clean_CH_gtfs.R           #   Swiss timetable: frequencies expanded (ch.freqfixed.gtfs.zip)
+│   ├─ FR_CH/  01_clean_paris, 02_clean_lyon, 03_..._build_network, 04_..._route_all
+│   ├─ DE_CH/  01_clean_de_gtfs, 02_..._build_network, 03_..._route_all
+│   ├─ IT_CH/  00_netex_to_gtfs, 01_..._build_network, 02_..._route_all
+│   └─ AT_CH/  01_clean_at_gtfs, 02_..._build_network, 03_..._route_all
+├─ hesta_pasta_clean.R              # hotel data
+└─ butta/                           # old and discarded scripts, kept for reference only (not documented)
+Scripts/config.yml                  # ALL paths and parameters — edit here
+Scripts/00_setup.R                  # packages, config, helpers (source first, always)
+data/input/                         # agqpv.csv, zones_communes.gpkg, osm/, gtfs/ ...
+data/r5_rail_ch_<xx>/               # the r5r network of each country (created by the build scripts)
+data/output/                        # all outputs (csv/, gtfs/)
 ```
 
-**Experimental rail-only PT scripts** (`pt_r5r_rail_ch_it.R`, `pt_r5r_rail_ch_fr.R` and its
-follow-ups): a smaller-scope alternative to the abandoned tiled `04_pt_r5r.R`, restricted to
-Switzerland plus one neighbour country at a time and to the RAIL mode only. Both networks
-were built and tested on 100-tourist samples; see the "single-country-pair rail-only
-experiments" section of `routing_readme.md` for the full results, including a real GTFS
-coverage gap found for Italy (with two verified replacement feeds) and a full breakdown of
-why France's sample had a much lower success rate than raw data coverage would suggest.
+## Public transport (r5r): the method, common to all countries
 
-## Run order
+R5 cannot build one network for the whole study area (limit 975,000 km²), so every country has its own network
+(Switzerland + one country; Italy only north of 41°N) and is routed on its own. A trip is routed from the **rail
+station nearest to the origin** to the **destination** (the point the tourist reported). Trips with the same
+origin, destination and type (day / overnight) are routed once (a *pair*). Day trips leave between 07:00 and 10:00,
+overnight trips between 07:00 and 17:00, on one representative Tuesday (`pt.departure_date`, 17 November 2026).
+Per pair, r5r gives the **median** (`pt_time_min`) and the **fastest** (`pt_time_fastest_min`) time over that window.
+A pair is **flagged** when its time depends on a long walk: with every walk capped at 15 minutes the fastest time
+becomes more than 10 minutes slower, or no route exists. For flagged pairs the script asks r5r for the actual
+itinerary (the fastest departure, tried every 5 minutes) and uses it only if its total time agrees with the matrix
+time within 5 minutes. If its **first leg is a long walk (> 15 min)** to another stop, the **origin is moved**: that
+stop becomes the departure station, provided it is in the origin country (or in Switzerland, within 10 km of the
+origin). If its **last leg is a long walk**, the **destination is moved**: the stop where that walk begins becomes
+the arrival station (`arr_station`). The pairs with a new station are routed again. Pairs that are still flagged
+and pairs without any time are **left out** of the file. A Swiss station that is the nearest one but is more than
+10 km from the origin is not used as first choice (the nearest station outside Switzerland is used instead). Two
+more details: destinations more than 200 m from any street are moved onto the nearest street before routing, and
+the itineraries of all flagged pairs are saved (`pt_ch_xx_itineraries.csv`) to be inspected.
+**The times do not include getting from the origin to `dep_station`, nor from `arr_station` to the destination:**
+route these two parts separately (car, walk or bus). Details of each step: header of the `*_route_all.R` scripts.
 
-Set the working directory to the project root (the folder with `config.yml`),
-then from an R session **inside your activated conda `r5` env**:
+### Results per country (runs of 9–10 December 2026)
+
+| | France | Germany | Italy | Austria |
+|---|---|---|---|---|
+| Survey trips routed (origins) | 3,228 (3 border regions) | 4,831 | 3,130 (north of 41°N; 36 trips further south not routed) | 899 |
+| Unique pairs (day + overnight) | 2,181 (1,537 + 644) | 3,545 (1,420 + 2,125) | 1,888 (914 + 974) | 663 (334 + 329) |
+| Pairs flagged (step 3) | 90 (4.1%) | 131 (3.7%) | 128 (6.8%) | 24 (3.6%) |
+| Itineraries used (step 4) | 84 | 118 | 118 | 24 |
+| Pairs with a moved **origin** (new departure station) | 60 | 13 | 81 | 11 |
+| Pairs with a moved **destination** (new arrival station) | 18 | 55 | 37 | 14 |
+| Destinations moved onto a street | 0 | 8 | 4 | 0 |
+| Pairs still flagged after the new routing (left out) | 16 | 68 | 17 | 2 |
+| **Trips with a time** (left out) | **3,188** (40, 1.2%) | **4,583** (248, 5.1%) | **3,043** (87, 2.8%) | **871** (28, 3.1%) |
+| – day trips / overnight trips | 2,416 / 772 | 2,266 / 2,317 | 1,589 / 1,454 | 465 / 406 |
+| **Mean median time, day trips** (hours) | 2.44 | 2.54 | 3.29 | 2.10 |
+| **Mean median time, overnight trips** (hours) | 4.14 | 5.72 | 4.99 | 6.18 |
+| Median of the median time, day / overnight (h) | 1.90 / 3.98 | 1.65 / 5.55 | 2.65 / 5.07 | 1.48 / 5.70 |
+| Mean fastest time, day / overnight (h) | 1.87 / 3.22 | 2.13 / 5.01 | 2.62 / 4.06 | 1.62 / 5.24 |
+| 90th percentile, day / overnight (h) | 5.1 / 6.6 | 5.7 / 9.5 | 6.3 / 7.9 | 3.9 / 11.0 |
+| Longest time (h) | 13.7 | 15.3 | 15.3 | 14.7 |
+| Distance origin → departure station, median (km) | 1.2 | 0.6 | 1.4 | 1.9 |
+| Trips with a departure station more than 10 km from the origin | 221 | 133 | 213 | 64 |
+| Network: area / build time | not noted / 1 h 12 min | 712,000 km² / 3 h 14 min | 711,000 km² / 1 h 20 min | 303,000 km² / 31 min |
+| Routing time | 38 min | 150 min | 43 min | 17 min |
+| Timetables | SNCF national, Paris, Lyon, Dijon | DE (trains everywhere, buses within 50 km of CH) | Trenitalia (from NeTEx) + Trenord | OeBB (almost only trains) |
+
+Output files: `data/output/csv/pt_ch_{fr,de,it,at}_times.csv` (one row per routed trip, key `orig_row_index`) and
+`pt_ch_{fr,de,it,at}_itineraries.csv` (legs of the flagged pairs).
+
+**Reading the table**
+- "Mean median time" is the mean over trips of the median time of the departure window. Times start at the departure
+  station: the access to it is not included, so country times are not comparable if the stations are far from the
+  origins (see the distance rows).
+- **The Italian and French files were made before the 10 km Swiss-station rule, and the German one before the
+  extension of step 5 to nearby Swiss stations; the Austrian file already follows both rules.** In Italy 176 of the
+  3,043 trips start at a Swiss station (about 110 of them more than 10 km from the origin: Livigno, Aosta valley,
+  Bormio, Val Venosta), in France the rule would replace 37 pairs. Rerun Italy and France to apply the rules.
+- The Italian and Austrian timetables have no regional buses (Austria: no city transport either), so trips from
+  places without a train station are often left out or start with a long first walk. In Austria,
+  23 of the 28 left-out trips come from origins more than 200 km from Switzerland.
+- In every country except Austria some itineraries are not used (France 6, Germany 13, Italy 10, Austria 0): most are
+  5–50 minutes faster than the matrix time for the same pair, a few are walk-only (border towns). The pair stays flagged.
+- Walks to a heritage or mountain railway station can be picked as "nearest station" (Germany, Italy), giving long
+  first walks.
+
+### Networks and what was learned
+
+| | France | Germany | Italy | Austria |
+|---|---|---|---|---|
+| Scripts | `FR_CH/03_…build_network.R` | `DE_CH/02_…build_network.R` | `IT_CH/01_…build_network.R` | `AT_CH/02_…build_network.R` |
+| Map in the network | 3.0 GB | 5.9 GB | 2.9 GB | 1.3 GB |
+| Public transport stops | about 87,000 | about 103,000 | about 71,000 | 3,175 Austrian (plus the Swiss ones) |
+| Area | not noted | 712,000 km² | 711,000 km² | 303,000 km² |
+| Built on | 11 Nov 2026 | 8 Dec 2026 | 9 Dec 2026 | 10 Dec 2026 |
+| Build time (r5r only) | 1 h 12 min (from file times) | 3 h 14 min (+3 min clipping) | 1 h 20 min (+4 min merging, clipping) | 31 min (+1.5 min) |
+| `network.dat` | 4.9 GB | 6.9 GB | 4.3 GB | 3.4 GB |
+
+Measured on the model machine (32 threads, `java_max_mem` 150 GB). A network is only built again after changing the
+timetables, the trips or the area.
+
+- **Area limit (975,000 km²).** France is cut to the three regions that border Switzerland plus Île-de-France (Paris, where
+  many trips change trains); Italy to origins north of 41°N (`oev_ch_it.min_origin_lat`); Germany and Austria are complete.
+- **Germany: memory.** The first build with all German bus stops (434,500) ran out of Java memory after 3 h 40 min while
+  r5r still reported success. Buses are now kept only within 50 km of Switzerland (`BUS_KM` in `DE_CH/01_clean_de_gtfs.R`)
+  and the build script stops if `network.dat` is missing.
+- **Italy: no usable GTFS.** The Trenitalia timetable only exists as NeTEx (22,844 trips). `IT_CH/00_netex_to_gtfs.R` converts
+  it and merges Trenord (GTFS) into `it.gtfs.zip` (31,314 trips). Two Casalnuovo stops had wrong coordinates (fixed in the
+  script). The feed has no regional buses.
+- **Austria: feed in a subfolder.** r5r cannot read a GTFS zip whose files sit in a subfolder, and `shapes.txt` is 670 MB:
+  `AT_CH/01_clean_at_gtfs.R` re-zips only what r5r needs (1 MB). The feed is almost only OeBB trains.
+- **Swiss timetable.** Frequency-based trips are expanded into explicit stop times (`OEV/00_clean_CH_gtfs.R`): r5r's
+  itinerary function refuses networks with a `frequencies` table. Taxi routes (`route_type` 1500) are removed (not
+  supported by R5).
+- **Walks decide the results.** The matrix time often starts with a walk of an hour or more from a far station. The method
+  above (flag, read the itinerary, move the station, route again) deals with this instead of a fixed walk cap.
+- **Swiss stations as start.** The nearest station can be in Switzerland (Livigno, Aosta valley, Bormio, Val Venosta; in France
+  37 pairs). Since 10 December a Swiss station is only the first choice within 10 km of the origin, and a long first walk may
+  end at a Swiss station within 10 km.
+- **Itinerary vs matrix.** r5r sometimes gives an itinerary 5–50 minutes faster than the matrix time for the same departure.
+  Such pairs stay flagged and are left out; the reason is not known.
+
+### Run order (PT)
+
+Each country: clean the timetable (where there is a `01_clean_*`), build the network once, then route. Run the build
+and routing scripts in a **fresh R session** (the Java heap, `java_max_mem` in `config.yml`, must be set before r5r
+loads). Swiss timetable first: `OEV/00_clean_CH_gtfs.R`. Example Austria:
 
 ```r
-source("Scripts/02_travel_time/01_filter.R")     # → pairs_to_route_agqpv.csv, row_to_pair_agqpv.csv
-source("Scripts/02_travel_time/02_download.R")   # → data/osm/network.osm.pbf, data/gtfs/*.zip
-# start the OSRM server (see 03_car_osrm.R header) in a separate terminal
-source("Scripts/02_travel_time/03_car_osrm.R")   # → car_times_agqpv.csv AND origins_ausland.csv, car_times_ausland_CH.fst
-# run 04 in a FRESH R session (JVM heap must be set before r5r loads)
-source("Scripts/02_travel_time/04_pt_r5r.R")     # → pt_times.csv (or 04_pt_google.R as an alternative)
-source("Scripts/02_travel_time/05_join.R")       # → model_input.csv
+source("Scripts/02_travel_time/OEV/AT_CH/01_clean_at_gtfs.R")             # → data/output/gtfs/at.gtfs.clean.zip
+source("Scripts/02_travel_time/OEV/AT_CH/02_pt_r5r_ch_at_build_network.R") # → data/r5_rail_ch_at/ (once)
+source("Scripts/02_travel_time/OEV/AT_CH/03_pt_r5r_ch_at_route_all.R")     # → pt_ch_at_times.csv
 ```
 
-`car_times_agqpv.csv`/`pairs_to_route_agqpv.csv`/`row_to_pair_agqpv.csv` all
-carry the `_agqpv` suffix because they cover only the origin→destination pairs
-that actually occur in agqpv.csv (real respondent trips) -- enough for a
-mode-choice logsum on observed trips, but not enough for a destination-choice
-model. `03_car_osrm.R`'s second dataset fills that gap: every unique ausland
-origin (deduplicated from agqpv.csv, ~3,037) routed to every Swiss zone
-centroid (~7,966, from `data/input/zones_communes.gpkg`) -- the OSRM
-equivalent of `06_build_tt_lookups.R`'s `tt_ausland_CH.fst`, but from real
-road routing instead of the OMX matrices. **Note this is not a subset/superset
-relationship**: the agqpv dataset's destinations are respondents' actual
-reported points, while this second dataset's destinations are zone
-centroids -- different coordinates for the same conceptual zone, so neither
-dataset can be derived from the other. Its output is normalized rather
-than one row per origin: `car_times_ausland_CH.fst` has columns
-`origin_id, zone_no, car_time_min, car_dist_km`; `origin_id` resolves via
-`origins_ausland.csv` and `zone_no` joins back to `NO` in
-`zones_communes.gpkg`. It's resumable (safe to re-run after an interruption)
-and chunked to stay under this OSRM server's undocumented request-size limits
--- see the comments next to `osrm.table_origin_chunk`/`table_dest_chunk` in
-`config.yml` if those limits ever need re-tuning (e.g. after a server
-rebuild).
+The routing scripts save checkpoints (Germany, Italy, Austria) and continue where they stopped if run again.
+
+
+## Car (OSRM)
+
+Local OSRM server through the R package `osrm.backend` (no Docker on this machine). `02_car_osrm.R` reads the survey file
+`agqpv.csv` (the same file as the PT routing), routes every unique origin/destination pair one at a time (`osrmRoute()`),
+and writes `data/output/csv/car_times.csv`: one row per trip, key `orig_row_index` (as in `pt_ch_xx_times.csv`), with
+`car_time_min` and `car_dist_km`. The results of the earlier run (before origins and destinations were corrected) are in
+`data/output/butta/`.
+
+Notes for a many-to-many (`/table`) query, in case one is built again (e.g. every origin to every zone centroid): this server
+caps the table at 10,000 cells (src × dst), and a request with more than about 2,200–2,400 coordinates (src + dst) dies
+without an error message. Both limits apply at once; a balanced split (e.g. 30 origins × 330 destinations) is about 4× faster
+per cell than a skewed one. Re-measure these if the OSRM binary or host changes.
+Two bugs were fixed: the server process dies with its parent R session (start it from a script that blocks, as a detached
+process), and `osrmRoute()` in `osrm` 5.0.0 returns a named vector (`r["duration"]`), not a list.
+
+### Car: run order
+
+Set the working directory to the project root, then from an R session **inside your activated conda `r5`
+env**:
+
+```r
+source("Scripts/02_travel_time/MIV/01_download.R")   # → data/input/osm/network.osm.pbf for OSRM (only if it has to be made again)
+# start the OSRM server (see 02_car_osrm.R header) in a separate terminal
+source("Scripts/02_travel_time/MIV/02_car_osrm.R")   # → data/output/csv/car_times.csv
+```
 
 ## Prerequisites
 
 - Conda env `r5` with: r5py's R cousin **r5r**, **sf**, **dplyr**, **readr**,
   **osrm**, plus **openjdk 21** and the **osmium-tool** CLI.
-  (r5r is installed on first run of 04 if missing.)
+  (r5r is needed for the PT scripts in `OEV/`.)
 - **OSRM server** for the car step — Docker image is simplest if Docker is
-  available (see `03_car_osrm.R` header); otherwise the R package
+  available (see `02_car_osrm.R` header); otherwise the R package
   **osrm.backend** downloads real OSRM binaries and runs the server without
-  Docker or a compiler. Either way, leave the server running before `03_car_osrm.R`.
-- Some **GTFS feeds require manual download** (FR/IT/ES/AT). Put the zips in
-  `data/gtfs/` and set their entries in `config.yml`.
+  Docker or a compiler. Either way, leave the server running before `02_car_osrm.R`.
+- Some **GTFS feeds require manual download** (FR/IT/AT). Put the zips in
+  `data/input/gtfs/` (the Italian one is made by `OEV/IT_CH/00_netex_to_gtfs.R`).
 
 ## Reproducibility
 
@@ -102,41 +192,38 @@ pinning URLs is not enough; pin the files.
 
 ## Caching behaviour
 
-Every step in `02_download.R` (each country extract, `merged.osm.pbf`,
-`network.osm.pbf`, each GTFS zip) only checks whether its output file already
+Every step in `01_download.R` (each country extract, `merged.osm.pbf`,
+`network.osm.pbf`) only checks whether its output file already
 exists locally — it never checks whether the remote source has changed, and
 there's no re-fetch/rebuild-on-change logic anywhere in the script. Re-running
 after a partial run resumes where it left off; re-running after a full run
 does nothing.
 
 **Gotcha:** `network.osm.pbf` is clipped to a bounding box computed from
-`pairs_to_route_agqpv.csv` *at the moment `02_download.R` runs*. If `01_filter.R`'s
-output changes afterward (different filter logic, different rows), the bbox
+`agqpv.csv` *at the moment `01_download.R` runs*. If `agqpv.csv`
+changes afterward (different origins or destinations), the bbox
 is **not** recomputed — `network.osm.pbf` keeps whatever extent it was built
 with, silently. To force a rebuild (new bbox, or to pick up newer upstream
-OSM/GTFS data), manually delete the relevant file(s) in `data/osm/` /
-`data/gtfs/` before re-running — the script has no flag or check to force
+OSM data), manually delete the relevant file(s) in `data/input/osm/` (and the OSRM files
+`network.osrm.*`) before re-running — the script has no flag or check to force
 this itself.
 
 ## Known limitations (document these in your methodology)
 
-1. **`03_car_osrm.R`/`04_pt_r5r.R` route to respondents' actual reported
+1. **`02_car_osrm.R` and the PT routing scripts route to respondents' actual reported
    destination coordinate**, not a zone centroid (verified: median ~63km
    from the corresponding border crossing, not the same point). Car and PT
    both use the same destination point, so the modal comparison stays
-   consistent. `03_car_osrm.R`'s second (ausland-to-zone) dataset is the
-   exception: it routes to Swiss **zone centroids** deliberately, because it needs a time to every
-   candidate zone for the destination-choice model, not just the one each
-   respondent visited.
+   consistent.
 2. **`grenz` is a label, not a coordinate.** Some `grenz` values are
    aggregate "Gruppe" catchments covering several nearby crossings, so
    grouping/reporting by `grenz` mixes those together -- but this has no
    effect on the routing itself, which always uses the tourist's own
    reported destination coordinate.
-3. **Italian (and some other) GTFS coverage is patchy**; PT times may be
-   missing or overstated where feeds are thin. Missing PT times appear as
-   `NA` in the output.
+3. **Italian and Austrian timetables are incomplete** (no regional buses); PT times may be
+   missing or overstated where feeds are thin. Trips without a reliable PT time are not in
+   the output file (they are not written as `NA`).
 4. **Car routing is free-flow** (OSRM has no congestion layer) — consistent
    with the off-peak PT assumption, but not peak-hour realistic.
-5. **PT time is median over a 2-hour off-peak window** on one representative
+5. **PT time is the median over a 3-hour (day) or 10-hour (overnight) morning window** on one representative
    weekday; long international trips are sensitive to this choice.

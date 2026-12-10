@@ -1,12 +1,15 @@
 # 01_generation: from the raw survey to `agqpv.csv`
 
-Turns the raw border survey (AGQPV 2015) into the trip table used by the travel-time scripts.
+Turns the raw border survey (AGQPV, year in `config.yml`: `generation.survey_year`, now 2015) into the trip table used by the travel-time scripts.
 Run in order, from the project root. Paths and parameters are in `Scripts/config.yml`
 (`generation:` block). Input folders: `data/input/csv`, `data/input/gpkg`. Output folder: `data/output/csv`.
 
 ```
-raw survey -> 01 -> agqpv_clean.csv -> 02 -> agqpv_clean_destinations.csv -> 03 -> agqpv_clean_origins.csv -> 04 -> agqpv.csv
+raw survey -> 01 -> agqpv_clean.csv -> 03 -> agqpv_clean_destinations.csv -> 04 -> agqpv_clean_origins.csv -> 05 -> agqpv.csv
+                                 02 (only for a new survey year) -> geonames_snapshots.yml, read by 03 and 04
 ```
+
+Helper files: `geonames_snapshots.yml` (survey year → GeoNames dump date) and `geonames_paths.R` (finds the dump files of the survey year; used by 02, 03 and 04).
 
 ## 01_agqpv_clean.R: clean the survey
 | | |
@@ -64,7 +67,7 @@ in the lake).
 **Steps**
 
 1. Match each destination to the GeoNames dump by ID; add the meaning of the feature code; check that the
-   survey coordinate agrees with the dump (98.5% within 100 m).
+   survey coordinate agrees with the dump (98.5% within 100 m). The script stops if fewer than 95% of the IDs are found or fewer than 95% of the matched points lie within 100 m (`geonames` in `config.yml`): wrong dump.
 
 2. Put every hotel in its commune, district and canton (polygons). Cantons without district polygons
    (GE, BS, NE, ZG, UR, NW, OW, AI, GL) use the whole canton as district.
@@ -92,7 +95,7 @@ hotel for an airport record / unchanged and why), `dest_commune_nr`, `dest_commu
 ## 04_origin_assignment.R: check and correct the origins
 | | |
 |---|---|
-| **Input** | • `agqpv_clean_destinations.csv`<br>• `geonames_foreign_20130506/{DE,FR,IT,AT}.txt` (GeoNames dumps)<br>• `ourairports_20261207/airports.csv` (airport list) |
+| **Input** | • `agqpv_clean_destinations.csv`<br>• `geonames_foreign_<date>/{DE,FR,IT,AT}.txt` (GeoNames dumps of the survey year, see `geonames_snapshots.yml`)<br>• `ourairports_20261207/airports.csv` (airport list) |
 | **Output** | • `agqpv_clean_origins.csv` (same trips) |
 
 **Why.** The survey took each origin coordinate from a GeoNames record (99% of origin points lie within 100 m of
@@ -101,7 +104,7 @@ province is just somewhere inside the area, and some town names are attached to 
 
 **Steps**
 
-1. Match each origin to its GeoNames record by ID (`origin_gn_name`, `origin_gn_fcode`).
+1. Match each origin to its GeoNames record by ID (`origin_gn_name`, `origin_gn_fcode`). The script stops if fewer than 95% of the IDs are found or fewer than 95% of the matched points lie within 100 m of the dump point (`origin_geonames` in `config.yml`): wrong dump.
 
 2. **Airports** (433 trips):
    - *Move to the town* if the survey name is just the town name, or empty ("Annemasse", "Karlsruhe"): 312 trips.
@@ -134,12 +137,12 @@ public domain; situation at the download date, not 2015). Only used to report sc
 **Steps**
 
 1. Assign the destination point to a model zone (`destination_zone`, `dest_zone_topology`, `dest_zone_country`).
-   The destination commune is not assigned here; it comes from script 02.
+   The destination commune is not assigned here; it comes from script 03.
 
 2. Drop destinations outside a Swiss zone.
 
 3. Assign the origin point to a foreign commune (Eurostat LAU; IT, FR, AT, DE): `origin_commune`,
-   `origin_commune_name`, `origin_commune_country`. Origins are town or place points (from script 03), not commune
+   `origin_commune_name`, `origin_commune_country`. Origins are town or place points (from script 04), not commune
    centroids. An origin outside every commune polygon takes the nearest commune if it is within
    `lau.snap_to_commune_m` (`config.yml`, default 1000 m; 0 = off), but never if the origin lies inside Switzerland
    (union of the Swiss zones); `origin_snap_m` is the snap distance (NA = point lay inside a polygon).
@@ -152,8 +155,8 @@ public domain; situation at the download date, not 2015). Only used to report sc
 ## Notes
 - Hotel weights: arrivals decide the biggest hotel and the commune share (`Logiernaechte` are only reported).
 - Hotels on lake shores outside the commune polygons are assigned to the nearest commune within 150 m
-  (`snap_to_commune_m`); one hotel (Villa Emden) is fixed by hand in script 02.
+  (`snap_to_commune_m`); one hotel (Villa Emden) is fixed by hand in script 03.
 - The random draw ignores the trip weight, so the hotel shares hold on average (about 6% of trips and 11% of
-  weight deviate from the expected values; printed at the end of script 02).
+  weight deviate from the expected values; printed at the end of script 03).
 - Residence coordinates are missing for most residents of countries other than DE/AT/FR/IT; the residence
   country (`residence_country`) is always filled.

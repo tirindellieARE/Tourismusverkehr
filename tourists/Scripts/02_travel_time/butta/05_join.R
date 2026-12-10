@@ -1,9 +1,9 @@
 # ============================================================
-# 05_join.R
+# 03_join.R
 # Merge car + PT times onto the unique pairs, then expand back to every
 # observation via row_to_pair. Produces the final mode-choice model input.
 #
-# Run:  source("Scripts/00_setup.R"); source("Scripts/02_travel_time/05_join.R")
+# Run:  source("Scripts/00_setup.R"); source("Scripts/02_travel_time/MIV/03_join.R")
 # ============================================================
 
 source("Scripts/00_setup.R")
@@ -57,4 +57,4 @@ log_msg(sprintf("  PT  time present: %d | missing: %d",
 log_msg(sprintf("  observed mode split: %s",
                 paste(names(table(model_input$border_mode)),
                       table(model_input$border_mode), sep="=", collapse=", ")))
-log_msg("05_join.R done. model_input.csv is ready for your choice model (mlogit/apollo).")
+log_msg("03_join.R done. model_input.csv is ready for your choice model (mlogit/apollo).")
